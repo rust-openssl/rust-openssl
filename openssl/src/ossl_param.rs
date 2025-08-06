@@ -188,6 +188,7 @@ impl<'a> OsslParamBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bn::BigNum;
     #[test]
     fn test_builder_locate_octet_string() {
         let mut builder = OsslParamBuilder::new().unwrap();
@@ -196,5 +197,63 @@ mod tests {
 
         assert!(params.locate_octet_string(c"invalid").is_err());
         assert_eq!(params.locate_octet_string(c"key1").unwrap(), b"value1");
+    }
+
+    fn assert_param(params: &OsslParamArray, key: &CStr, is_null: bool) {
+        let param = unsafe { ffi::OSSL_PARAM_locate_const(params.as_ptr(), key.as_ptr()) };
+        if is_null {
+            assert!(param.is_null(), "Unexpectedly found param: {key:?}");
+        } else {
+            assert!(!param.is_null(), "Failed to find param: {key:?}");
+        }
+    }
+
+    #[test]
+    fn test_param_builder_uint() {
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_uint(c"nonce", 42).unwrap();
+        let params = builder.to_param().unwrap();
+
+        assert_param(&params, c"nonce", false);
+        assert_param(&params, c"group", true);
+    }
+
+    #[test]
+    fn test_param_builder_bignum() {
+        let n = BigNum::from_u32(0xbc747fc5).unwrap();
+        let e = BigNum::from_u32(0x10001).unwrap();
+        let d = BigNum::from_u32(0x7b133399).unwrap();
+
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_bn(c"n", &n).unwrap();
+        builder.add_bn(c"e", &e).unwrap();
+        builder.add_bn(c"d", &d).unwrap();
+        let params = builder.to_param().unwrap();
+
+        for param in [c"n", c"e", c"d"] {
+            assert_param(&params, param, false);
+        }
+
+        assert_param(&params, c"group", true);
+    }
+
+    #[test]
+    fn test_param_builder_string() {
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_utf8_string(c"group", b"prime256v1").unwrap();
+        let params = builder.to_param().unwrap();
+
+        assert_param(&params, c"group", false);
+        assert_param(&params, c"n", true);
+    }
+
+    #[test]
+    fn test_param_builder_octet_string() {
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_octet_string(c"pubkey", b"foobar").unwrap();
+        let params = builder.to_param().unwrap();
+
+        assert_param(&params, c"pubkey", false);
+        assert_param(&params, c"group", true);
     }
 }
