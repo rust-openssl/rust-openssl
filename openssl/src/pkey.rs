@@ -278,6 +278,16 @@ impl<T> PKeyRef<T> {
     }
 }
 
+#[cfg(ossl111)]
+impl<T: HasParams> PKeyRef<T> {
+    /// Validates the key parameters.
+    #[corresponds(EVP_PKEY_param_check)]
+    pub fn param_check(&self) -> Result<(), ErrorStack> {
+        let ctx = PkeyCtx::new(self)?;
+        cvt(unsafe { ffi::EVP_PKEY_param_check(ctx.as_ptr()) }).map(|_| ())
+    }
+}
+
 impl<T> PKeyRef<T>
 where
     T: HasPublic,
@@ -352,6 +362,13 @@ where
             buf.truncate(len);
             Ok(buf)
         }
+    }
+
+    /// Validates the public key parameters.
+    #[corresponds(EVP_PKEY_public_check)]
+    pub fn public_check(&self) -> Result<(), ErrorStack> {
+        let ctx = PkeyCtx::new(self)?;
+        cvt(unsafe { ffi::EVP_PKEY_public_check(ctx.as_ptr()) }).map(|_| ())
     }
 }
 
@@ -480,6 +497,13 @@ where
 
             Ok(bio.get_buf().to_owned())
         }
+    }
+
+    /// Validates the private key parameters.
+    #[corresponds(EVP_PKEY_check)]
+    pub fn private_check(&self) -> Result<(), ErrorStack> {
+        let ctx = PkeyCtx::new(self)?;
+        cvt(unsafe { ffi::EVP_PKEY_check(ctx.as_ptr()) }).map(|_| ())
     }
 }
 
