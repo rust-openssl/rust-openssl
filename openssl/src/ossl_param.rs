@@ -13,10 +13,11 @@
 //! Note, that this module is available only in OpenSSL 3.* and
 //! only internally for this crate.
 
+use crate::bn::BigNumRef;
 use crate::error::ErrorStack;
 use crate::util;
 use crate::{cvt, cvt_p};
-use foreign_types::ForeignType;
+use foreign_types::{ForeignType, ForeignTypeRef};
 use libc::{c_char, c_int, c_uint, c_void};
 use openssl_macros::corresponds;
 use std::ffi::CStr;
@@ -168,6 +169,14 @@ impl<'a> OsslParamBuilder<'a> {
             ))
             .map(|_| ())
         }
+    }
+
+    /// Adds a `BigNum` to `OsslParamBuilder`.
+    #[corresponds(OSSL_PARAM_BLD_push_BN)]
+    #[allow(dead_code)] // TODO: remove when when used by EVP_KEY.from_data
+    pub(crate) fn add_bn(&mut self, key: &'a CStr, bn: &'a BigNumRef) -> Result<(), ErrorStack> {
+        cvt(unsafe { ffi::OSSL_PARAM_BLD_push_BN(self.as_ptr(), key.as_ptr(), bn.as_ptr()) })
+            .map(|_| ())
     }
 
     /// Returns a raw pointer to the underlying `OSSL_PARAM_BLD` structure.
