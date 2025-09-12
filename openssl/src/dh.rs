@@ -1,13 +1,27 @@
 //! Diffie-Hellman key agreement.
 
 use foreign_types::{ForeignType, ForeignTypeRef};
+#[cfg(not(ossl300))]
 use std::mem;
+#[cfg(not(ossl300))]
 use std::ptr;
 
 use crate::bn::{BigNum, BigNumRef};
+#[cfg(not(ossl300))]
+use crate::cvt;
+use crate::cvt_p;
 use crate::error::ErrorStack;
+#[cfg(ossl300)]
+use crate::ossl_encdec::Structure;
+#[cfg(ossl300)]
+use crate::ossl_param::OsslParamBuilder;
+#[cfg(ossl300)]
+use crate::pkey::Id;
+#[cfg(ossl300)]
+use crate::pkey::PKey;
 use crate::pkey::{HasParams, HasPrivate, HasPublic, Params, Private, Public};
-use crate::{cvt, cvt_p};
+#[cfg(ossl300)]
+use crate::pkey_ctx::{pkey_from_params, PkeyCtx, Selection};
 use openssl_macros::corresponds;
 
 generic_foreign_type_and_impl_send_sync! {
@@ -17,6 +31,9 @@ generic_foreign_type_and_impl_send_sync! {
     pub struct Dh<T>;
 
     pub struct DhRef<T>;
+
+    type key_type = KeyType::DH;
+    pkey_type = dh;
 }
 
 impl<T> DhRef<T>
@@ -27,26 +44,48 @@ where
         /// Serializes the parameters into a PEM-encoded PKCS#3 DHparameter structure.
         ///
         /// The output will have a header of `-----BEGIN DH PARAMETERS-----`.
-        #[corresponds(PEM_write_bio_DHparams)]
+        #[cfg_attr(not(ossl300), corresponds(PEM_write_bio_DHparams))]
         params_to_pem,
+        Selection::KeyParameters,
+        Structure::TypeSpecific,
         ffi::PEM_write_bio_DHparams
     }
 
     to_der! {
         /// Serializes the parameters into a DER-encoded PKCS#3 DHparameter structure.
-        #[corresponds(i2d_DHparams)]
+        #[cfg_attr(not(ossl300), corresponds(i2d_DHparams))]
         params_to_der,
+        Selection::KeyParameters,
+        Structure::TypeSpecific,
         ffi::i2d_DHparams
+    }
+}
+
+impl<T> DhRef<T>
+where
+    T: HasParams,
+{
+    /// Validates DH parameters for correctness
+    #[cfg(ossl300)]
+    #[corresponds(EVP_PKEY_param_check)]
+    pub fn check_key(&self) -> Result<bool, ErrorStack> {
+        match self.0.param_check() {
+            Ok(_) => Ok(true),
+            Err(_) => {
+                // DH_check never placed errors on the stack, but EVP_PKEY_check in turn calls DH_CHECK_ex
+                // which does, so return false to maintain compatability with existing code
+                Ok(false)
+            }
+        }
     }
 
     /// Validates DH parameters for correctness
-    #[corresponds(DH_check_key)]
+    #[cfg(not(ossl300))]
+    #[corresponds(DH_check)]
     pub fn check_key(&self) -> Result<bool, ErrorStack> {
-        unsafe {
-            let mut codes = 0;
-            cvt(ffi::DH_check(self.as_ptr(), &mut codes))?;
-            Ok(codes == 0)
-        }
+        let mut codes = 0;
+        cvt(unsafe { ffi::DH_check(self.as_ptr(), &mut codes) })?;
+        Ok(codes == 0)
     }
 }
 
@@ -62,6 +101,20 @@ impl Dh<Params> {
         prime_q: Option<BigNum>,
         generator: BigNum,
     ) -> Result<Dh<Params>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"p", &prime_p)?;
+            builder.add_bn(c"g", &generator)?;
+            if let Some(q) = &prime_q {
+                builder.add_bn(c"q", q)?;
+            };
+            let params = builder.to_param()?;
+            let pkey = pkey_from_params(prime_q.map_or_else(|| Id::DH, |_| Id::DHX), &params)?;
+            pkey.dh()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dh = Dh::from_ptr(cvt_p(ffi::DH_new())?);
             cvt(DH_set0_pqg(
@@ -77,6 +130,18 @@ impl Dh<Params> {
 
     /// Sets the public key on the DH object.
     pub fn set_public_key(self, pub_key: BigNum) -> Result<Dh<Public>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let key_params = self.0.to_data(Selection::KeyParameters)?;
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"pub", &pub_key)?;
+            let params = builder.to_param()?;
+            let params = key_params.merge(&params)?;
+            let pkey = pkey_from_params(self.0.id(), &params)?;
+            pkey.dh()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dh_ptr = self.0;
             cvt(DH_set0_key(dh_ptr, pub_key.as_ptr(), ptr::null_mut()))?;
@@ -87,6 +152,25 @@ impl Dh<Params> {
 
     /// Sets the private key on the DH object and recomputes the public key.
     pub fn set_private_key(self, priv_key: BigNum) -> Result<Dh<Private>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let key_params = self.0.to_data(Selection::KeyParameters)?;
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"priv", &priv_key)?;
+            let params = builder.to_param()?;
+            let params = key_params.merge(&params)?;
+            let pkey: PKey<Private> = pkey_from_params(self.0.id(), &params)?;
+            // In lieu of a non-deprecated way to recompute the public key, bounce through PKCS8 as
+            // this causes the public key to be re-computed.
+            // See: https://github.com/openssl/openssl/issues/21315#issuecomment-1618314607
+            let pkcs8 = cvt_p(unsafe { ffi::EVP_PKEY2PKCS8(pkey.as_ptr()) })?;
+            let pkey_ptr = cvt_p(unsafe { ffi::EVP_PKCS82PKEY(pkcs8) })?;
+            unsafe { ffi::PKCS8_PRIV_KEY_INFO_free(pkcs8) };
+            let pkey = unsafe { PKey::from_ptr(pkey_ptr) };
+            pkey.dh()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dh_ptr = self.0;
             cvt(DH_set0_key(dh_ptr, ptr::null_mut(), priv_key.as_ptr()))?;
@@ -100,6 +184,19 @@ impl Dh<Params> {
 
     /// Sets the public and private keys on the DH object.
     pub fn set_key(self, pub_key: BigNum, priv_key: BigNum) -> Result<Dh<Private>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let key_params = self.0.to_data(Selection::KeyParameters)?;
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"pub", &pub_key)?;
+            builder.add_bn(c"priv", &priv_key)?;
+            let params = builder.to_param()?;
+            let params = key_params.merge(&params)?;
+            let pkey = pkey_from_params(self.0.id(), &params)?;
+            pkey.dh()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dh_ptr = self.0;
             cvt(DH_set0_key(dh_ptr, pub_key.as_ptr(), priv_key.as_ptr()))?;
@@ -111,6 +208,17 @@ impl Dh<Params> {
     /// Generates DH params based on the given `prime_len` and a fixed `generator` value.
     #[corresponds(DH_generate_parameters_ex)]
     pub fn generate_params(prime_len: u32, generator: u32) -> Result<Dh<Params>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let mut ctx = PkeyCtx::new_id(Id::DH)?;
+            ctx.paramgen_init()?;
+            ctx.set_dh_paramgen_prime_len(prime_len)?;
+            ctx.set_dh_paramgen_generator(generator)?;
+            let pkey = ctx.paramgen()?;
+            pkey.dh()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dh = Dh::from_ptr(cvt_p(ffi::DH_new())?);
             cvt(ffi::DH_generate_parameters_ex(
@@ -126,6 +234,15 @@ impl Dh<Params> {
     /// Generates a public and a private key based on the DH params.
     #[corresponds(DH_generate_key)]
     pub fn generate_key(self) -> Result<Dh<Private>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let mut ctx = PkeyCtx::new(&self.0)?;
+            ctx.keygen_init()?;
+            let pkey = ctx.keygen()?;
+            pkey.dh()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dh_ptr = self.0;
             cvt(ffi::DH_generate_key(dh_ptr))?;
@@ -138,24 +255,39 @@ impl Dh<Params> {
         /// Deserializes a PEM-encoded PKCS#3 DHpararameters structure.
         ///
         /// The input should have a header of `-----BEGIN DH PARAMETERS-----`.
-        #[corresponds(PEM_read_bio_DHparams)]
+        #[cfg_attr(not(ossl300), corresponds(PEM_read_bio_DHparams))]
         params_from_pem,
         Dh<Params>,
+        Structure::TypeSpecific,
         ffi::PEM_read_bio_DHparams
     }
 
     from_der! {
         /// Deserializes a DER-encoded PKCS#3 DHparameters structure.
-        #[corresponds(d2i_DHparams)]
+        #[cfg_attr(not(ossl300), corresponds(d2i_DHparams))]
         params_from_der,
         Dh<Params>,
+        Structure::TypeSpecific,
         ffi::d2i_DHparams
+    }
+
+    #[cfg(ossl300)]
+    fn get_group(group: &str) -> Result<Dh<Params>, ErrorStack> {
+        let mut builder = OsslParamBuilder::new()?;
+        builder.add_utf8_string(c"group", group.as_bytes())?;
+        let params = builder.to_param()?;
+        let pkey = pkey_from_params(Id::DH, &params)?;
+        pkey.dh()
     }
 
     /// Requires OpenSSL 1.1.0 or newer.
     #[corresponds(DH_get_1024_160)]
     #[cfg(ossl110)]
     pub fn get_1024_160() -> Result<Dh<Params>, ErrorStack> {
+        #[cfg(ossl300)]
+        return Self::get_group("dh_1024_160");
+
+        #[cfg(not(ossl300))]
         unsafe {
             ffi::init();
             cvt_p(ffi::DH_get_1024_160()).map(|p| Dh::from_ptr(p))
@@ -166,6 +298,10 @@ impl Dh<Params> {
     #[corresponds(DH_get_2048_224)]
     #[cfg(ossl110)]
     pub fn get_2048_224() -> Result<Dh<Params>, ErrorStack> {
+        #[cfg(ossl300)]
+        return Self::get_group("dh_2048_224");
+
+        #[cfg(not(ossl300))]
         unsafe {
             ffi::init();
             cvt_p(ffi::DH_get_2048_224()).map(|p| Dh::from_ptr(p))
@@ -176,6 +312,10 @@ impl Dh<Params> {
     #[corresponds(DH_get_2048_256)]
     #[cfg(ossl110)]
     pub fn get_2048_256() -> Result<Dh<Params>, ErrorStack> {
+        #[cfg(ossl300)]
+        return Self::get_group("dh_2048_256");
+
+        #[cfg(not(ossl300))]
         unsafe {
             ffi::init();
             cvt_p(ffi::DH_get_2048_256()).map(|p| Dh::from_ptr(p))
@@ -188,36 +328,57 @@ where
     T: HasParams,
 {
     /// Returns the prime `p` from the DH instance.
-    #[corresponds(DH_get0_pqg)]
-    pub fn prime_p(&self) -> &BigNumRef {
-        let mut p = ptr::null();
+    pub fn prime_p(&self) -> BigNum {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"p").unwrap();
+
+        #[cfg(not(ossl300))]
         unsafe {
+            let mut p = ptr::null();
             DH_get0_pqg(self.as_ptr(), &mut p, ptr::null_mut(), ptr::null_mut());
-            BigNumRef::from_ptr(p as *mut _)
+            p = ffi::BN_dup(p);
+            BigNum::from_ptr(p as *mut _)
         }
     }
 
     /// Returns the prime `q` from the DH instance.
-    #[corresponds(DH_get0_pqg)]
-    pub fn prime_q(&self) -> Option<&BigNumRef> {
-        let mut q = ptr::null();
+    pub fn prime_q(&self) -> Option<BigNum> {
+        #[cfg(ossl300)]
+        return {
+            // EVP_KEY_fromdata will fill in Q for known parameter groups even if it wasn't set
+            // (i.e.: we loaded a DH key). Preserve this behaviour where Q is not available for DH
+            // keys by returning None if the key type is DH.
+            if self.0.id() == Id::DH {
+                None
+            } else {
+                self.0.get_bn_param(c"q").ok()
+            }
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
+            let mut q = ptr::null();
             DH_get0_pqg(self.as_ptr(), ptr::null_mut(), &mut q, ptr::null_mut());
             if q.is_null() {
                 None
             } else {
-                Some(BigNumRef::from_ptr(q as *mut _))
+                q = ffi::BN_dup(q);
+                Some(BigNum::from_ptr(q as *mut _))
             }
         }
     }
 
     /// Returns the generator from the DH instance.
-    #[corresponds(DH_get0_pqg)]
-    pub fn generator(&self) -> &BigNumRef {
-        let mut g = ptr::null();
+    pub fn generator(&self) -> BigNum {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"g").unwrap();
+
+        #[cfg(not(ossl300))]
         unsafe {
+            let mut g = ptr::null();
             DH_get0_pqg(self.as_ptr(), ptr::null_mut(), ptr::null_mut(), &mut g);
-            BigNumRef::from_ptr(g as *mut _)
+            g = ffi::BN_dup(g);
+            BigNum::from_ptr(g as *mut _)
         }
     }
 }
@@ -227,12 +388,16 @@ where
     T: HasPublic,
 {
     /// Returns the public key from the DH instance.
-    #[corresponds(DH_get0_key)]
-    pub fn public_key(&self) -> &BigNumRef {
-        let mut pub_key = ptr::null();
+    pub fn public_key(&self) -> BigNum {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"pub").unwrap();
+
+        #[cfg(not(ossl300))]
         unsafe {
+            let mut pub_key = ptr::null();
             DH_get0_key(self.as_ptr(), &mut pub_key, ptr::null_mut());
-            BigNumRef::from_ptr(pub_key as *mut _)
+            pub_key = ffi::BN_dup(pub_key);
+            BigNum::from_ptr(pub_key as *mut _)
         }
     }
 }
@@ -244,6 +409,31 @@ where
     /// Computes a shared secret from the own private key and the given `public_key`.
     #[corresponds(DH_compute_key)]
     pub fn compute_key(&self, public_key: &BigNumRef) -> Result<Vec<u8>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            // prime_p and generator only exist on Dh<T>, not DhRef<T>
+            let dh_self = self.to_owned();
+
+            // construct a new pkey that shares the params and has the peer's public key
+            let p = dh_self.prime_p();
+            let g = dh_self.generator();
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"p", &p)?;
+            builder.add_bn(c"g", &g)?;
+            builder.add_bn(c"pub", public_key)?;
+            let params = builder.to_param()?;
+            let peer_key: PKey<Public> = pkey_from_params(self.0.id(), &params)?;
+
+            // Derive the shared secret
+            let mut ctx = PkeyCtx::new(&self.0)?;
+            ctx.derive_init()?;
+            ctx.derive_set_peer(&peer_key)?;
+            let mut key = Vec::new();
+            ctx.derive_to_vec(&mut key)?;
+            Ok(key)
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let key_len = ffi::DH_size(self.as_ptr());
             let mut key = vec![0u8; key_len as usize];
@@ -257,16 +447,21 @@ where
     }
 
     /// Returns the private key from the DH instance.
-    #[corresponds(DH_get0_key)]
-    pub fn private_key(&self) -> &BigNumRef {
-        let mut priv_key = ptr::null();
+    pub fn private_key(&self) -> BigNum {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"priv").unwrap();
+
+        #[cfg(not(ossl300))]
         unsafe {
+            let mut priv_key = ptr::null();
             DH_get0_key(self.as_ptr(), ptr::null_mut(), &mut priv_key);
-            BigNumRef::from_ptr(priv_key as *mut _)
+            priv_key = ffi::BN_dup(priv_key);
+            BigNum::from_ptr(priv_key as *mut _)
         }
     }
 }
 
+#[cfg(not(ossl300))]
 use ffi::{DH_get0_key, DH_get0_pqg, DH_set0_key, DH_set0_pqg};
 
 #[cfg(test)]
@@ -314,9 +509,9 @@ mod tests {
             Dh::from_params(prime_p.to_owned(), generator.to_owned(), prime_q.to_owned()).unwrap();
         ctx.set_tmp_dh(&dh).unwrap();
 
-        assert_eq!(dh.prime_p(), &prime_p);
-        assert_eq!(dh.prime_q().unwrap(), &prime_q);
-        assert_eq!(dh.generator(), &generator);
+        assert_eq!(dh.prime_p(), prime_p);
+        assert_eq!(dh.prime_q().unwrap(), prime_q);
+        assert_eq!(dh.generator(), generator);
     }
 
     #[test]
@@ -343,9 +538,7 @@ mod tests {
         let key1 = dh1.generate_key().unwrap();
 
         let dh2 = Dh::get_2048_256().unwrap();
-        let key2 = dh2
-            .set_private_key(key1.private_key().to_owned().unwrap())
-            .unwrap();
+        let key2 = dh2.set_private_key(key1.private_key()).unwrap();
 
         assert_eq!(key1.public_key(), key2.public_key());
         assert_eq!(key1.private_key(), key2.private_key());
@@ -358,19 +551,12 @@ mod tests {
         let key1 = dh1.generate_key().unwrap();
 
         let dh2 = Dh::get_2048_256().unwrap();
-        let key2 = dh2
-            .set_public_key(key1.public_key().to_owned().unwrap())
-            .unwrap();
+        let key2 = dh2.set_public_key(key1.public_key()).unwrap();
 
         assert_eq!(key1.public_key(), key2.public_key());
 
         let dh3 = Dh::get_2048_256().unwrap();
-        let key3 = dh3
-            .set_key(
-                key1.public_key().to_owned().unwrap(),
-                key1.private_key().to_owned().unwrap(),
-            )
-            .unwrap();
+        let key3 = dh3.set_key(key1.public_key(), key1.private_key()).unwrap();
         assert_eq!(key1.public_key(), key3.public_key());
         assert_eq!(key1.private_key(), key3.private_key());
     }
@@ -397,8 +583,8 @@ mod tests {
         let dh1 = Dh::get_2048_224().unwrap().generate_key().unwrap();
         let dh2 = Dh::get_2048_224().unwrap().generate_key().unwrap();
 
-        let shared_a = dh1.compute_key(dh2.public_key()).unwrap();
-        let shared_b = dh2.compute_key(dh1.public_key()).unwrap();
+        let shared_a = dh1.compute_key(&dh2.public_key()).unwrap();
+        let shared_b = dh2.compute_key(&dh1.public_key()).unwrap();
 
         assert_eq!(shared_a, shared_b);
     }
@@ -406,18 +592,13 @@ mod tests {
     #[test]
     fn test_dh_generate_params_generate_key_compute_key() {
         let dh_params1 = Dh::generate_params(512, 2).unwrap();
-        let dh_params2 = Dh::from_pqg(
-            dh_params1.prime_p().to_owned().unwrap(),
-            None,
-            dh_params1.generator().to_owned().unwrap(),
-        )
-        .unwrap();
+        let dh_params2 = Dh::from_pqg(dh_params1.prime_p(), None, dh_params1.generator()).unwrap();
 
         let dh1 = dh_params1.generate_key().unwrap();
         let dh2 = dh_params2.generate_key().unwrap();
 
-        let shared_a = dh1.compute_key(dh2.public_key()).unwrap();
-        let shared_b = dh2.compute_key(dh1.public_key()).unwrap();
+        let shared_a = dh1.compute_key(&dh2.public_key()).unwrap();
+        let shared_b = dh2.compute_key(&dh1.public_key()).unwrap();
 
         assert_eq!(shared_a, shared_b);
     }
@@ -429,6 +610,23 @@ mod tests {
         let g = BigNum::from_hex_str("02").unwrap();
         let dh2 = Dh::from_pqg(p, None, g).unwrap();
         assert!(dh1.check_key().unwrap());
-        assert!(matches!(dh2.check_key(), Ok(false) | Err(_)));
+        assert!(!dh2.check_key().unwrap());
+
+        let dh3 = dh1.generate_key().unwrap();
+        assert!(dh3.check_key().unwrap());
+    }
+
+    #[test]
+    fn test_roundtrip_dh_key() {
+        let p = BigNum::from_hex_str("00FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AACAA68FFFFFFFFFFFFFFFF").unwrap();
+        let g = BigNum::from_u32(2).unwrap();
+
+        let params1 = Dh::from_pqg(p, None, g).unwrap();
+        let params2 =
+            Dh::from_pqg(params1.prime_p(), params1.prime_q(), params1.generator()).unwrap();
+        assert_eq!(
+            PKey::from_dh(params1).unwrap().id(),
+            PKey::from_dh(params2).unwrap().id()
+        );
     }
 }
