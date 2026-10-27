@@ -25,6 +25,10 @@
 * `ToOwned` and `Clone` implementations now abort instead of panicking if incrementing the reference count fails.
 * Raised the minimum `openssl-macros` version to 0.1.2, which uses `syn` 3.
 
+### Added
+
+* Added `argon2d_with_version`, `argon2i_with_version`, and `argon2id_with_version`, along with `Argon2Version`, to select version 0x10 of Argon2.
+
 ## [v0.10.82] - 2026-11-01
 
 ### Fixed
