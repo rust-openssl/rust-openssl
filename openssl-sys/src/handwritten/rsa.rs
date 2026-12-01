@@ -12,6 +12,13 @@ cfg_if! {
 
             pub fn EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx: *mut EVP_PKEY_CTX, len: c_int) -> c_int;
             pub fn EVP_PKEY_CTX_set_rsa_mgf1_md(ctx: *mut EVP_PKEY_CTX, md: *const EVP_MD) -> c_int;
+
+            pub fn EVP_PKEY_CTX_set_rsa_oaep_md(ctx: *mut EVP_PKEY_CTX, md: *const EVP_MD) -> c_int;
+            pub fn EVP_PKEY_CTX_set0_rsa_oaep_label(
+                ctx: *mut EVP_PKEY_CTX,
+                label: *mut c_void,
+                len: c_int,
+            ) -> c_int;
         }
     }
 }
