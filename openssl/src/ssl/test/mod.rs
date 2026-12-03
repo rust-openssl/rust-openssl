@@ -213,7 +213,7 @@ fn verify_callback() {
     let server = Server::builder().build();
 
     let mut client = server.client();
-    let expected = "a1d812f2dfc1fdd3830b7dd0dbf50fecb479f471";
+    let expected = "0b8fe8f15bdc0ef5d32acbd9a872b80bcbde8fe6";
     client
         .ctx()
         .set_verify_callback(SslVerifyMode::PEER, move |_, x509| {
@@ -235,7 +235,7 @@ fn ssl_verify_callback() {
     let server = Server::builder().build();
 
     let mut client = server.client().build().builder();
-    let expected = "a1d812f2dfc1fdd3830b7dd0dbf50fecb479f471";
+    let expected = "0b8fe8f15bdc0ef5d32acbd9a872b80bcbde8fe6";
     client
         .ssl()
         .set_verify_callback(SslVerifyMode::PEER, move |_, x509| {
@@ -264,7 +264,7 @@ fn set_ctx_options() {
 }
 
 #[test]
-#[cfg(not(any(boringssl, awslc)))]
+#[cfg(not(any(boringssl, awslc, libressl440)))]
 fn clear_ctx_options() {
     let mut ctx = SslContext::builder(SslMethod::tls()).unwrap();
     ctx.set_options(SslOptions::ALL);
@@ -290,7 +290,7 @@ fn peer_certificate() {
     let fingerprint = cert.digest(MessageDigest::sha1()).unwrap();
     assert_eq!(
         hex::encode(fingerprint),
-        "a1d812f2dfc1fdd3830b7dd0dbf50fecb479f471"
+        "0b8fe8f15bdc0ef5d32acbd9a872b80bcbde8fe6"
     );
 }
 
@@ -402,6 +402,10 @@ fn test_connect_with_srtp_ctx() {
             .unwrap();
 
         stream.write_all(&[0]).unwrap();
+        // Keep the connection open until the client is done. Under DTLS 1.3,
+        // the client's read also sends an ACK for the server's
+        // NewSessionTicket, which fails if the socket has been closed.
+        stream.read_exact(&mut [0]).unwrap();
 
         buf
     });
@@ -426,6 +430,7 @@ fn test_connect_with_srtp_ctx() {
         .expect("extract");
 
     stream.read_exact(&mut [0]).unwrap();
+    stream.write_all(&[0]).unwrap();
 
     let buf2 = guard.join().unwrap();
 
@@ -471,6 +476,10 @@ fn test_connect_with_srtp_ssl() {
             .unwrap();
 
         stream.write_all(&[0]).unwrap();
+        // Keep the connection open until the client is done. Under DTLS 1.3,
+        // the client's read also sends an ACK for the server's
+        // NewSessionTicket, which fails if the socket has been closed.
+        stream.read_exact(&mut [0]).unwrap();
 
         buf
     });
@@ -495,6 +504,7 @@ fn test_connect_with_srtp_ssl() {
         .expect("extract");
 
     stream.read_exact(&mut [0]).unwrap();
+    stream.write_all(&[0]).unwrap();
 
     let buf2 = guard.join().unwrap();
 
@@ -675,7 +685,7 @@ fn default_verify_paths() {
     let mut ctx = SslContext::builder(SslMethod::tls()).unwrap();
     ctx.set_default_verify_paths().unwrap();
     ctx.set_verify(SslVerifyMode::PEER);
-    #[cfg(ossl400)]
+    #[cfg(any(ossl400, awslc))]
     ctx.set_options(super::SslOptions::IGNORE_UNEXPECTED_EOF);
     let ctx = ctx.build();
     let s = match TcpStream::connect("google.com:443") {
@@ -1468,6 +1478,49 @@ fn psk_ciphers() {
 
     assert!(SERVER_CALLED.load(Ordering::SeqCst));
     assert!(CLIENT_CALLED.load(Ordering::SeqCst));
+}
+
+// Regression test: the PSK trampolines used to expose OpenSSL's uninitialized
+// stack buffers to the callbacks.
+#[cfg(not(osslconf = "OPENSSL_NO_PSK"))]
+#[test]
+fn psk_callback_buffers_zeroed() {
+    const CIPHER: &str = "PSK-AES256-CBC-SHA";
+    const PSK: &[u8] = b"thisisaverysecurekey";
+    const CLIENT_IDENT: &[u8] = b"thisisaclient";
+
+    static CLIENT_ZEROED: AtomicBool = AtomicBool::new(false);
+    static SERVER_ZEROED: AtomicBool = AtomicBool::new(false);
+
+    let mut server = Server::builder();
+    server.ctx().set_cipher_list(CIPHER).unwrap();
+    server.ctx().set_psk_server_callback(|_, _identity, psk| {
+        SERVER_ZEROED.store(psk.iter().all(|b| *b == 0), Ordering::SeqCst);
+        psk[..PSK.len()].copy_from_slice(PSK);
+        Ok(PSK.len())
+    });
+    let server = server.build();
+
+    let mut client = server.client();
+    // This test relies on TLS 1.2 suites
+    #[cfg(any(boringssl, ossl111, awslc))]
+    client.ctx().set_options(SslOptions::NO_TLSV1_3);
+    client.ctx().set_cipher_list(CIPHER).unwrap();
+    client.ctx().set_psk_client_callback(|_, _, identity, psk| {
+        CLIENT_ZEROED.store(
+            identity.iter().chain(psk.iter()).all(|b| *b == 0),
+            Ordering::SeqCst,
+        );
+        identity[..CLIENT_IDENT.len()].copy_from_slice(CLIENT_IDENT);
+        identity[CLIENT_IDENT.len()] = 0;
+        psk[..PSK.len()].copy_from_slice(PSK);
+        Ok(PSK.len())
+    });
+
+    client.connect();
+
+    assert!(CLIENT_ZEROED.load(Ordering::SeqCst));
+    assert!(SERVER_ZEROED.load(Ordering::SeqCst));
 }
 
 // Regression tests: the PSK/cookie trampolines used to forward the callback's
