@@ -677,7 +677,7 @@ impl Crypter {
     /// Feeds total plaintext length to the cipher.
     ///
     /// The total plaintext or ciphertext length MUST be passed to the cipher when it operates in
-    /// CCM mode.
+    /// CCM mode. Returns an error when the cipher is not an AEAD.
     pub fn set_data_len(&mut self, data_len: usize) -> Result<(), ErrorStack> {
         self.ctx.set_data_len(data_len)
     }
@@ -1781,5 +1781,53 @@ mod tests {
             &key,
             None,
         );
+    }
+
+    #[test]
+    fn non_aead_aad_update_errors() {
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        let mut c = Crypter::new(Cipher::aes_128_cbc(), Mode::Encrypt, &key, Some(&iv)).unwrap();
+        assert!(c.aad_update(&[0u8; 64]).is_err());
+    }
+
+    #[test]
+    fn non_aead_encrypt_aead_errors() {
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        let mut tag = [0u8; 16];
+        assert!(encrypt_aead(
+            Cipher::aes_128_cbc(),
+            &key,
+            Some(&iv),
+            &[0u8; 64],
+            &[0u8; 16],
+            &mut tag,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn non_aead_decrypt_aead_errors() {
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        let tag = [0u8; 16];
+        assert!(decrypt_aead(
+            Cipher::aes_128_cbc(),
+            &key,
+            Some(&iv),
+            &[0u8; 64],
+            &[0u8; 16],
+            &tag,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn non_aead_crypter_set_data_len_errors() {
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        let mut c = Crypter::new(Cipher::aes_128_cbc(), Mode::Encrypt, &key, Some(&iv)).unwrap();
+        assert!(c.set_data_len(64).is_err());
     }
 }
