@@ -363,6 +363,12 @@ jobs:
               mkdir build
               cd build
 
+              # BoringSSL's bssl-sys bindgen command ends with an empty `-I`
+              # right before its `--target`, which swallows it and produces
+              # bindings for the host. Pass the target again; bindgen appends
+              # these args last.
+              export BINDGEN_EXTRA_CLANG_ARGS="$BINDGEN_EXTRA_CLANG_ARGS --target=${{ matrix.target }}"
+
               echo "set(CMAKE_SYSTEM_NAME Linux)" > toolchain.cmake
               echo "set(CMAKE_SYSTEM_PROCESSOR $CPU)" >> toolchain.cmake
               echo "set(triple ${{ matrix.target }})" >> toolchain.cmake
