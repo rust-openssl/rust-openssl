@@ -931,25 +931,16 @@ impl PKey<Private> {
         let mut builder = crate::ossl_param::OsslParamBuilder::new()?;
         builder.add_octet_string(c"seed", seed)?;
         let params = builder.to_param()?;
-        unsafe {
+        let mut ctx = unsafe {
             ffi::init();
-            let pkey_ctx = cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
+            PkeyCtx::<Private>::from_ptr(cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
                 ctx.map_or(ptr::null_mut(), ForeignTypeRef::as_ptr),
                 key_type.as_cstr().as_ptr(),
                 properties.map_or(ptr::null(), |s| s.as_ptr()),
-            ))?;
-            // Take ownership immediately so the context is freed on early return.
-            let pkey_ctx = PkeyCtx::<Private>::from_ptr(pkey_ctx);
-            cvt(ffi::EVP_PKEY_fromdata_init(pkey_ctx.as_ptr()))?;
-            let mut pkey: *mut ffi::EVP_PKEY = ptr::null_mut();
-            cvt(ffi::EVP_PKEY_fromdata(
-                pkey_ctx.as_ptr(),
-                &mut pkey,
-                ffi::EVP_PKEY_KEYPAIR,
-                params.as_ptr(),
-            ))?;
-            Ok(PKey::from_ptr(pkey))
-        }
+            ))?)
+        };
+        ctx.fromdata_init()?;
+        ctx.fromdata(&params, Selection::Keypair)
     }
 }
 
