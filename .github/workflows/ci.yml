@@ -180,7 +180,7 @@ jobs:
             - name: aws-lc
               version: vendored
             - name: boringssl
-              version: 7cab6966a0e9a601555f55ff0d84fc57e10b9c6b
+              version: 41b838c0f163bf62d4be0af185c6f47888f3e52c
             - name: openssl
               version: vendored
             - name: openssl
@@ -362,12 +362,6 @@ jobs:
             "boringssl")
               mkdir build
               cd build
-
-              # BoringSSL's bssl-sys bindgen command ends with an empty `-I`
-              # right before its `--target`, which swallows it and produces
-              # bindings for the host. Pass the target again; bindgen appends
-              # these args last.
-              export BINDGEN_EXTRA_CLANG_ARGS="$BINDGEN_EXTRA_CLANG_ARGS --target=${{ matrix.target }}"
 
               echo "set(CMAKE_SYSTEM_NAME Linux)" > toolchain.cmake
               echo "set(CMAKE_SYSTEM_PROCESSOR $CPU)" >> toolchain.cmake
