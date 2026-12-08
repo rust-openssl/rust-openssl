@@ -51,6 +51,15 @@ extern "C" {
 
     pub fn EC_GROUP_get_curve_name(group: *const EC_GROUP) -> c_int;
 
+    #[cfg(ossl111)]
+    pub fn EC_GROUP_get_curve(
+        group: *const EC_GROUP,
+        p: *mut BIGNUM,
+        a: *mut BIGNUM,
+        b: *mut BIGNUM,
+        ctx: *mut BN_CTX,
+    ) -> c_int;
+
     pub fn EC_GROUP_set_asn1_flag(key: *mut EC_GROUP, flag: c_int);
 
     pub fn EC_GROUP_get_asn1_flag(group: *const EC_GROUP) -> c_int;
