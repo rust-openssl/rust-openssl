@@ -41,6 +41,8 @@
 //! ```
 #![allow(clippy::missing_safety_doc)]
 use crate::bio::{MemBio, MemBioSlice};
+#[cfg(ossl300)]
+use crate::bn::BigNum;
 #[cfg(ossl110)]
 use crate::cipher::CipherRef;
 use crate::dh::Dh;
@@ -49,19 +51,27 @@ use crate::ec::EcKey;
 use crate::error::ErrorStack;
 #[cfg(ossl300)]
 use crate::lib_ctx::LibCtxRef;
+#[cfg(ossl300)]
+use crate::ossl_param::OsslParamArray;
 #[cfg(any(ossl110, boringssl, libressl370, awslc))]
 use crate::pkey_ctx::PkeyCtx;
+#[cfg(ossl300)]
+use crate::pkey_ctx::Selection;
 use crate::rsa::Rsa;
 use crate::symm::Cipher;
 use crate::util::{invoke_passwd_cb, CallbackState};
 use crate::{cvt, cvt_p};
 use foreign_types::{ForeignType, ForeignTypeRef};
+#[cfg(ossl300)]
+use libc::c_char;
 use libc::{c_int, c_long};
 use openssl_macros::corresponds;
 use std::convert::{TryFrom, TryInto};
+#[cfg(ossl300)]
+use std::ffi::c_uchar;
 use std::ffi::{CStr, CString};
 use std::fmt;
-#[cfg(all(not(any(boringssl, awslc)), ossl110))]
+#[cfg(all(not(any(boringssl, awslc, ossl300)), ossl110))]
 use std::mem;
 use std::ptr;
 
@@ -174,6 +184,14 @@ pub unsafe trait HasPrivate {}
 
 unsafe impl HasPrivate for Private {}
 
+/// PKeyType trait that tags the type of key.
+///
+/// Used for decoding PKeys
+#[cfg(ossl300)]
+pub(crate) trait PKeyType {
+    const TYPE: KeyType;
+}
+
 generic_foreign_type_and_impl_send_sync! {
     type CType = ffi::EVP_PKEY;
     fn drop = ffi::EVP_PKEY_free;
@@ -198,39 +216,65 @@ impl<T> ToOwned for PKeyRef<T> {
 
 impl<T> PKeyRef<T> {
     /// Returns a copy of the internal RSA key.
-    #[corresponds(EVP_PKEY_get1_RSA)]
     pub fn rsa(&self) -> Result<Rsa<T>, ErrorStack> {
-        unsafe {
-            let rsa = cvt_p(ffi::EVP_PKEY_get1_RSA(self.as_ptr()))?;
-            Ok(Rsa::from_ptr(rsa))
+        if self.id() != Id::RSA {
+            return Err(ErrorStack::get());
         }
+
+        let rsa = self.as_ptr();
+        #[cfg(ossl300)]
+        cvt(unsafe { ffi::EVP_PKEY_up_ref(rsa) })?;
+        #[cfg(not(ossl300))]
+        let rsa = cvt_p(unsafe { ffi::EVP_PKEY_get1_RSA(rsa) })?;
+
+        Ok(unsafe { Rsa::from_ptr(rsa) })
     }
 
     /// Returns a copy of the internal DSA key.
     #[corresponds(EVP_PKEY_get1_DSA)]
     pub fn dsa(&self) -> Result<Dsa<T>, ErrorStack> {
-        unsafe {
-            let dsa = cvt_p(ffi::EVP_PKEY_get1_DSA(self.as_ptr()))?;
-            Ok(Dsa::from_ptr(dsa))
+        if self.id() != Id::DSA {
+            return Err(ErrorStack::get());
         }
+
+        let dsa = self.as_ptr();
+        #[cfg(ossl300)]
+        cvt(unsafe { ffi::EVP_PKEY_up_ref(dsa) })?;
+        #[cfg(not(ossl300))]
+        let dsa = cvt_p(unsafe { ffi::EVP_PKEY_get1_DSA(dsa) })?;
+
+        Ok(unsafe { Dsa::from_ptr(dsa) })
     }
 
     /// Returns a copy of the internal DH key.
     #[corresponds(EVP_PKEY_get1_DH)]
     pub fn dh(&self) -> Result<Dh<T>, ErrorStack> {
-        unsafe {
-            let dh = cvt_p(ffi::EVP_PKEY_get1_DH(self.as_ptr()))?;
-            Ok(Dh::from_ptr(dh))
+        if ![Id::DH, Id::DHX].contains(&self.id()) {
+            return Err(ErrorStack::get());
         }
+
+        let dh = self.as_ptr();
+        #[cfg(ossl300)]
+        cvt(unsafe { ffi::EVP_PKEY_up_ref(dh) })?;
+        #[cfg(not(ossl300))]
+        let dh = cvt_p(unsafe { ffi::EVP_PKEY_get1_DH(dh) })?;
+        Ok(unsafe { Dh::from_ptr(dh) })
     }
 
     /// Returns a copy of the internal elliptic curve key.
     #[corresponds(EVP_PKEY_get1_EC_KEY)]
     pub fn ec_key(&self) -> Result<EcKey<T>, ErrorStack> {
-        unsafe {
-            let ec_key = cvt_p(ffi::EVP_PKEY_get1_EC_KEY(self.as_ptr()))?;
-            Ok(EcKey::from_ptr(ec_key))
+        if self.id() != Id::EC {
+            return Err(ErrorStack::get());
         }
+
+        let ec_key = self.as_ptr();
+        #[cfg(ossl300)]
+        cvt(unsafe { ffi::EVP_PKEY_up_ref(ec_key) })?;
+        #[cfg(not(ossl300))]
+        let ec_key = cvt_p(unsafe { ffi::EVP_PKEY_get1_EC_KEY(ec_key) })?;
+
+        Ok(unsafe { EcKey::from_ptr(ec_key) })
     }
 
     /// Returns the `Id` that represents the type of this key.
@@ -258,7 +302,89 @@ impl<T> PKeyRef<T> {
     /// Returns the maximum size of a signature in bytes.
     #[corresponds(EVP_PKEY_size)]
     pub fn size(&self) -> usize {
+        // TODO: Next time we make backwards incompatible changes, the return type should be unified
+        //  with the Rsa, Dsa, etc APIs. u32 or usize?
         unsafe { ffi::EVP_PKEY_size(self.as_ptr()) as usize }
+    }
+
+    /// Returns the BigNum value associated with the given key name.
+    #[corresponds(EVP_PKEY_get_bn_param)]
+    #[cfg(ossl300)]
+    #[allow(dead_code)]
+    pub(crate) fn get_bn_param(&self, key: &CStr) -> Result<BigNum, ErrorStack> {
+        let mut value = ptr::null_mut();
+        unsafe {
+            cvt(ffi::EVP_PKEY_get_bn_param(
+                self.as_ptr(),
+                key.as_ptr(),
+                &mut value,
+            ))?;
+            Ok(BigNum::from_ptr(value))
+        }
+    }
+
+    /// Returns the byte string value associated with the given key name.
+    #[corresponds(EVP_PKEY_get_octet_string_param)]
+    #[cfg(ossl300)]
+    #[allow(dead_code)]
+    pub(crate) fn get_byte_string_param(&self, key: &CStr) -> Result<Vec<u8>, ErrorStack> {
+        const VALUE_LEN: usize = 4096;
+        let mut value_buf: Vec<u8> = vec![0; VALUE_LEN];
+        let mut out_len: usize = 0;
+        unsafe {
+            cvt(ffi::EVP_PKEY_get_octet_string_param(
+                self.as_ptr(),
+                key.as_ptr(),
+                value_buf.as_mut_ptr().cast::<c_uchar>(),
+                VALUE_LEN,
+                &mut out_len,
+            ))?;
+        }
+        value_buf.truncate(out_len);
+        Ok(value_buf)
+    }
+
+    /// Returns the String value associated with the given key name.
+    #[corresponds(EVP_PKEY_get_utf8_string_param)]
+    #[cfg(ossl300)]
+    #[allow(dead_code)]
+    pub(crate) fn get_utf8_string_param(&self, key: &CStr) -> Result<String, ErrorStack> {
+        const VALUE_LEN: usize = 4096;
+        let mut value_buf: Vec<u8> = vec![0; VALUE_LEN];
+        let mut out_len: usize = 0;
+        unsafe {
+            cvt(ffi::EVP_PKEY_get_utf8_string_param(
+                self.as_ptr(),
+                key.as_ptr(),
+                value_buf.as_mut_ptr().cast::<c_char>(),
+                VALUE_LEN,
+                &mut out_len,
+            ))?;
+        }
+        value_buf.truncate(out_len);
+        Ok(String::from_utf8(value_buf).unwrap())
+    }
+
+    /// Converts the `PKey` to an `OsslParamArray`.
+    ///
+    /// Use `selection` to control what parameters are included.
+    #[corresponds(EVP_PKEY_todata)]
+    #[cfg(ossl300)]
+    #[allow(dead_code)] // TODO: remove when used by non-deprecated key wrappers
+    pub(crate) fn to_data(&self, selection: Selection) -> Result<OsslParamArray, ErrorStack> {
+        let mut params = ptr::null_mut();
+        cvt(unsafe { ffi::EVP_PKEY_todata(self.as_ptr(), selection.into(), &mut params) })?;
+        Ok(unsafe { OsslParamArray::from_ptr(params) })
+    }
+}
+
+#[cfg(ossl111)]
+impl<T: HasParams> PKeyRef<T> {
+    /// Validates the key parameters.
+    #[corresponds(EVP_PKEY_param_check)]
+    pub fn param_check(&self) -> Result<(), ErrorStack> {
+        let ctx = PkeyCtx::new(self)?;
+        cvt(unsafe { ffi::EVP_PKEY_param_check(ctx.as_ptr()) }).map(|_| ())
     }
 }
 
@@ -306,11 +432,14 @@ where
     where
         U: HasPublic,
     {
-        let res = unsafe { ffi::EVP_PKEY_cmp(self.as_ptr(), other.as_ptr()) == 1 };
+        #[cfg(ossl300)]
+        let res = unsafe { ffi::EVP_PKEY_eq(self.as_ptr(), other.as_ptr()) };
+        #[cfg(not(ossl300))]
+        let res = unsafe { ffi::EVP_PKEY_cmp(self.as_ptr(), other.as_ptr()) };
         // Clear the stack. OpenSSL will put an error on the stack when the
         // keys are different types in some situations.
         let _ = ErrorStack::get();
-        res
+        res == 1
     }
 
     /// Raw byte representation of a public key.
@@ -336,6 +465,13 @@ where
             buf.truncate(len);
             Ok(buf)
         }
+    }
+
+    /// Validates the public key parameters.
+    #[corresponds(EVP_PKEY_public_check)]
+    pub fn public_check(&self) -> Result<(), ErrorStack> {
+        let ctx = PkeyCtx::new(self)?;
+        cvt(unsafe { ffi::EVP_PKEY_public_check(ctx.as_ptr()) }).map(|_| ())
     }
 }
 
@@ -465,6 +601,13 @@ where
             Ok(bio.get_buf().to_owned())
         }
     }
+
+    /// Validates the private key parameters.
+    #[corresponds(EVP_PKEY_check)]
+    pub fn private_check(&self) -> Result<(), ErrorStack> {
+        let ctx = PkeyCtx::new(self)?;
+        cvt(unsafe { ffi::EVP_PKEY_check(ctx.as_ptr()) }).map(|_| ())
+    }
 }
 
 impl<T> fmt::Debug for PKey<T> {
@@ -511,66 +654,114 @@ impl<T> Clone for PKey<T> {
 
 impl<T> PKey<T> {
     /// Creates a new `PKey` containing an RSA key.
-    #[corresponds(EVP_PKEY_set1_RSA)]
     pub fn from_rsa(rsa: Rsa<T>) -> Result<PKey<T>, ErrorStack> {
         // TODO: Next time we make backwards incompatible changes, this could
         // become an `&RsaRef<T>`. Same for all the other `from_*` methods.
+        let pkey: PKey<T>;
+
+        #[cfg(ossl300)]
+        unsafe {
+            EVP_PKEY_up_ref(rsa.as_ptr());
+            pkey = PKey::from_ptr(rsa.as_ptr());
+        }
+
+        #[cfg(not(ossl300))]
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = PKey::from_ptr(evp);
+            pkey = PKey::from_ptr(evp);
             cvt(ffi::EVP_PKEY_set1_RSA(pkey.0, rsa.as_ptr()))?;
-            Ok(pkey)
         }
+        Ok(pkey)
     }
 
     /// Creates a new `PKey` containing a DSA key.
     #[corresponds(EVP_PKEY_set1_DSA)]
     pub fn from_dsa(dsa: Dsa<T>) -> Result<PKey<T>, ErrorStack> {
+        let pkey: PKey<T>;
+
+        #[cfg(ossl300)]
+        unsafe {
+            ffi::EVP_PKEY_up_ref(dsa.as_ptr());
+            pkey = PKey::from_ptr(dsa.as_ptr());
+        }
+
+        #[cfg(not(ossl300))]
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = PKey::from_ptr(evp);
+            pkey = PKey::from_ptr(evp);
             cvt(ffi::EVP_PKEY_set1_DSA(pkey.0, dsa.as_ptr()))?;
-            Ok(pkey)
         }
+        Ok(pkey)
     }
 
     /// Creates a new `PKey` containing a Diffie-Hellman key.
     #[corresponds(EVP_PKEY_set1_DH)]
     #[cfg(not(boringssl))]
     pub fn from_dh(dh: Dh<T>) -> Result<PKey<T>, ErrorStack> {
+        let pkey: PKey<T>;
+
+        #[cfg(ossl300)]
+        unsafe {
+            ffi::EVP_PKEY_up_ref(dh.as_ptr());
+            pkey = PKey::from_ptr(dh.as_ptr());
+        }
+
+        #[cfg(not(ossl300))]
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = PKey::from_ptr(evp);
+            pkey = PKey::from_ptr(evp);
             cvt(ffi::EVP_PKEY_set1_DH(pkey.0, dh.as_ptr()))?;
-            Ok(pkey)
         }
+        Ok(pkey)
     }
 
     /// Creates a new `PKey` containing a Diffie-Hellman key with type DHX.
     #[cfg(all(not(any(boringssl, awslc)), ossl110))]
     pub fn from_dhx(dh: Dh<T>) -> Result<PKey<T>, ErrorStack> {
+        let pkey: PKey<T>;
+
+        #[cfg(ossl300)]
+        {
+            let tmp_pkey = Self::from_dh(dh)?;
+            let params = tmp_pkey.to_data(Selection::Keypair)?;
+            let mut ctx = PkeyCtx::new_id(Id::DHX)?;
+            ctx.fromdata_init()?;
+            pkey = ctx.fromdata(&params, Selection::Keypair)?;
+        }
+
+        #[cfg(not(ossl300))]
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = PKey::from_ptr(evp);
+            pkey = PKey::from_ptr(evp);
             cvt(ffi::EVP_PKEY_assign(
                 pkey.0,
                 ffi::EVP_PKEY_DHX,
                 dh.as_ptr().cast(),
             ))?;
             mem::forget(dh);
-            Ok(pkey)
         }
+
+        Ok(pkey)
     }
 
     /// Creates a new `PKey` containing an elliptic curve key.
     #[corresponds(EVP_PKEY_set1_EC_KEY)]
     pub fn from_ec_key(ec_key: EcKey<T>) -> Result<PKey<T>, ErrorStack> {
+        let pkey: PKey<T>;
+
+        #[cfg(ossl300)]
+        unsafe {
+            ffi::EVP_PKEY_up_ref(ec_key.as_ptr());
+            pkey = PKey::from_ptr(ec_key.as_ptr());
+        }
+
+        #[cfg(not(ossl300))]
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
-            let pkey = PKey::from_ptr(evp);
+            pkey = PKey::from_ptr(evp);
             cvt(ffi::EVP_PKEY_set1_EC_KEY(pkey.0, ec_key.as_ptr()))?;
-            Ok(pkey)
         }
+        Ok(pkey)
     }
 }
 
@@ -915,25 +1106,16 @@ impl PKey<Private> {
         let mut builder = crate::ossl_param::OsslParamBuilder::new()?;
         builder.add_octet_string(c"seed", seed)?;
         let params = builder.to_param()?;
-        unsafe {
+        let mut ctx = unsafe {
             ffi::init();
-            let pkey_ctx = cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
+            PkeyCtx::<Private>::from_ptr(cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
                 ctx.map_or(ptr::null_mut(), ForeignTypeRef::as_ptr),
                 key_type.as_cstr().as_ptr(),
                 properties.map_or(ptr::null(), |s| s.as_ptr()),
-            ))?;
-            // Take ownership immediately so the context is freed on early return.
-            let pkey_ctx = PkeyCtx::<Private>::from_ptr(pkey_ctx);
-            cvt(ffi::EVP_PKEY_fromdata_init(pkey_ctx.as_ptr()))?;
-            let mut pkey: *mut ffi::EVP_PKEY = ptr::null_mut();
-            cvt(ffi::EVP_PKEY_fromdata(
-                pkey_ctx.as_ptr(),
-                &mut pkey,
-                ffi::EVP_PKEY_KEYPAIR,
-                params.as_ptr(),
-            ))?;
-            Ok(PKey::from_ptr(pkey))
-        }
+            ))?)
+        };
+        ctx.fromdata_init()?;
+        ctx.fromdata(&params, Selection::Keypair)
     }
 }
 
@@ -1089,9 +1271,15 @@ mod tests {
     #[cfg(not(boringssl))]
     use crate::dh::Dh;
     use crate::dsa::Dsa;
+    #[cfg(ossl300)]
+    use crate::ec::EcGroup;
     use crate::ec::EcKey;
+    #[cfg(ossl300)]
+    use crate::encrypt::{Decrypter, Encrypter};
     use crate::error::Error;
     use crate::nid::Nid;
+    #[cfg(ossl300)]
+    use crate::pkey_ctx::pkey_from_params;
     use crate::rsa::Rsa;
     use crate::symm::Cipher;
 
@@ -1306,17 +1494,17 @@ mod tests {
         let dh = dh_params.generate_key().unwrap();
 
         // Clone is missing for Dh, save the parameters
-        let p = dh.prime_p().to_owned().unwrap();
-        let q = dh.prime_q().map(|q| q.to_owned().unwrap());
-        let g = dh.generator().to_owned().unwrap();
+        let p = dh.prime_p();
+        let q = dh.prime_q();
+        let g = dh.generator();
 
         let pkey: PKey<Private> = dh.try_into().unwrap();
         let dh_: Dh<Private> = pkey.try_into().unwrap();
 
         // Eq is missing
-        assert_eq!(&p, dh_.prime_p());
-        assert_eq!(q, dh_.prime_q().map(|q| q.to_owned().unwrap()));
-        assert_eq!(&g, dh_.generator());
+        assert_eq!(p, dh_.prime_p());
+        assert_eq!(q, dh_.prime_q());
+        assert_eq!(g, dh_.generator());
     }
 
     #[cfg(any(ossl111, boringssl, libressl370, awslc))]
@@ -1561,5 +1749,50 @@ mod tests {
 
         assert!(!pkey1.public_eq(&pkey2));
         assert!(Error::get().is_none());
+    }
+
+    #[cfg(ossl300)]
+    #[test]
+    fn test_get_bn_param() {
+        let rsa = Rsa::generate(2048).unwrap();
+        let pkey = PKey::from_rsa(rsa.clone()).unwrap();
+        assert_eq!(pkey.get_bn_param(c"n").unwrap(), rsa.n());
+        assert_eq!(pkey.get_bn_param(c"d").unwrap(), rsa.d());
+    }
+
+    #[cfg(ossl300)]
+    #[test]
+    fn test_get_utf8_string_param() {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec = EcKey::generate(&group).unwrap();
+        let pkey = PKey::from_ec_key(ec.clone()).unwrap();
+
+        assert_eq!(
+            pkey.get_utf8_string_param(c"group").unwrap(),
+            String::from("prime256v1")
+        );
+    }
+
+    #[cfg(ossl300)]
+    #[test]
+    fn test_todata() {
+        let data: &[u8] = b"hello, world";
+        let pkey1 = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+
+        // Encrypt some data using the generated pkey
+        let encrypter = Encrypter::new(&pkey1).unwrap();
+        let mut encrypted = vec![0u8; encrypter.encrypt_len(data).unwrap()];
+        encrypter.encrypt(data, &mut encrypted).unwrap();
+
+        // Convert the pkey to OSSL_PARAMs and back into a PKey
+        let params = pkey1.to_data(Selection::Keypair).unwrap();
+        let pkey2: PKey<Private> = pkey_from_params(Id::RSA, &params).unwrap();
+
+        // Decrypt the data using the new pkey
+        let decrypter = Decrypter::new(&pkey2).unwrap();
+        let mut decrypted = vec![0u8; decrypter.decrypt_len(&encrypted).unwrap()];
+        let decrypted_len = decrypter.decrypt(&encrypted, &mut decrypted).unwrap();
+        decrypted.truncate(decrypted_len);
+        assert_eq!(data, &decrypted);
     }
 }
