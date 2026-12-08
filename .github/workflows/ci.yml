@@ -180,7 +180,7 @@ jobs:
             - name: aws-lc
               version: vendored
             - name: boringssl
-              version: 338f44af3c92ef665bf740a8127a2d69c872b52a
+              version: 41b838c0f163bf62d4be0af185c6f47888f3e52c
             - name: openssl
               version: vendored
             - name: openssl
