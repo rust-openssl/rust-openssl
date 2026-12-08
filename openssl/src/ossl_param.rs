@@ -13,10 +13,11 @@
 //! Note, that this module is available only in OpenSSL 3.* and
 //! only internally for this crate.
 
+use crate::bn::{BigNum, BigNumRef};
 use crate::error::ErrorStack;
 use crate::util;
 use crate::{cvt, cvt_p};
-use foreign_types::ForeignType;
+use foreign_types::{ForeignType, ForeignTypeRef};
 use libc::{c_char, c_int, c_uint, c_void};
 use openssl_macros::corresponds;
 use std::ffi::CStr;
@@ -39,6 +40,17 @@ foreign_type_and_impl_send_sync! {
 }
 
 impl OsslParamArray {
+    /// Locate a parameter by the given key (returning a const reference).
+    #[corresponds(OSSL_PARAM_locate_const)]
+    fn locate_const(&self, key: &CStr) -> Option<*const ffi::OSSL_PARAM> {
+        let param = unsafe { ffi::OSSL_PARAM_locate_const(self.as_ptr(), key.as_ptr()) };
+        if param.is_null() {
+            None
+        } else {
+            Some(param)
+        }
+    }
+
     /// Locates the individual `OSSL_PARAM` element representing an
     /// octet string identified by the key in the `OsslParamArray`
     /// array and returns a reference to it.
@@ -47,8 +59,8 @@ impl OsslParamArray {
     #[corresponds(OSSL_PARAM_get_octet_string)]
     #[allow(dead_code)] // TODO: remove when when used by ML-DSA / ML-KEM
     pub(crate) fn locate_octet_string<'a>(&'a self, key: &CStr) -> Result<&'a [u8], ErrorStack> {
+        let param = self.locate_const(key).ok_or_else(ErrorStack::get)?;
         unsafe {
-            let param = cvt_p(ffi::OSSL_PARAM_locate(self.as_ptr(), key.as_ptr()))?;
             let mut val: *const c_void = ptr::null_mut();
             let mut val_len: usize = 0;
             cvt(ffi::OSSL_PARAM_get_octet_string_ptr(
@@ -58,6 +70,34 @@ impl OsslParamArray {
             ))?;
             Ok(util::from_raw_parts(val as *const u8, val_len))
         }
+    }
+
+    /// Locates the individual `OSSL_PARAM` element representing a BigNum identified by the key in
+    /// the `OsslParamArray` array and returns a reference to it.
+    ///
+    /// Combines OSSL_PARAM_locate and OSSL_PARAM_get_BN.
+    #[corresponds(OSSL_PARAM_get_BN)]
+    #[allow(dead_code)]
+    fn locate_bn(&self, key: &CStr) -> Result<BigNum, ErrorStack> {
+        let param = self.locate_const(key).ok_or_else(ErrorStack::get)?;
+        let mut bn_ptr = ptr::null_mut();
+        cvt(unsafe { ffi::OSSL_PARAM_get_BN(param, &mut bn_ptr) })?;
+        Ok(unsafe { BigNum::from_ptr(bn_ptr) })
+    }
+}
+
+impl OsslParamArrayRef {
+    /// Merges two `ParamsRef` objects into a new `Params` object.
+    #[corresponds(OSSL_PARAM_merge)]
+    #[allow(dead_code)]
+    pub fn merge(&self, other: &OsslParamArrayRef) -> Result<OsslParamArray, ErrorStack> {
+        // merge combines the two lists by borrowing the params from the input lists
+        let merge_ptr = cvt_p(unsafe { ffi::OSSL_PARAM_merge(self.as_ptr(), other.as_ptr()) })?;
+        // because the merge doesn't copy data, we need to dupe the result so we own everything
+        let result = unsafe { ffi::OSSL_PARAM_dup(merge_ptr) };
+        // then free the merge result to drop borrowed the references to the original lists
+        unsafe { ffi::OSSL_PARAM_free(merge_ptr) };
+        cvt_p(result).map(|p| unsafe { OsslParamArray::from_ptr(p) })
     }
 }
 
@@ -170,6 +210,14 @@ impl<'a> OsslParamBuilder<'a> {
         }
     }
 
+    /// Adds a `BigNum` to `OsslParamBuilder`.
+    #[corresponds(OSSL_PARAM_BLD_push_BN)]
+    #[allow(dead_code)] // TODO: remove when when used by EVP_KEY.from_data
+    pub(crate) fn add_bn(&mut self, key: &'a CStr, bn: &'a BigNumRef) -> Result<(), ErrorStack> {
+        cvt(unsafe { ffi::OSSL_PARAM_BLD_push_BN(self.as_ptr(), key.as_ptr(), bn.as_ptr()) })
+            .map(|_| ())
+    }
+
     /// Returns a raw pointer to the underlying `OSSL_PARAM_BLD` structure.
     pub(crate) unsafe fn as_ptr(&mut self) -> *mut ffi::OSSL_PARAM_BLD {
         self.builder.as_ptr()
@@ -179,6 +227,7 @@ impl<'a> OsslParamBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bn::BigNum;
     #[test]
     fn test_builder_locate_octet_string() {
         let mut builder = OsslParamBuilder::new().unwrap();
@@ -187,5 +236,116 @@ mod tests {
 
         assert!(params.locate_octet_string(c"invalid").is_err());
         assert_eq!(params.locate_octet_string(c"key1").unwrap(), b"value1");
+    }
+
+    fn assert_param(params: &OsslParamArray, key: &CStr, is_null: bool) {
+        match params.locate_const(key) {
+            Some(_) => assert!(!is_null, "Unexpectedly found param: {key:?}"),
+            None => assert!(is_null, "Failed to find param: {key:?}"),
+        }
+    }
+
+    fn assert_bn_equal(params: &OsslParamArray, key: &CStr, expected: &BigNum) {
+        let bn = params.locate_bn(key).unwrap();
+        assert_eq!(bn, *expected);
+    }
+
+    #[test]
+    fn test_param_builder_uint() {
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_uint(c"nonce", 42).unwrap();
+        let params = builder.to_param().unwrap();
+
+        assert_param(&params, c"nonce", false);
+        assert_param(&params, c"group", true);
+    }
+
+    #[test]
+    fn test_param_builder_bignum() {
+        let n = BigNum::from_u32(0xbc747fc5).unwrap();
+        let e = BigNum::from_u32(0x10001).unwrap();
+        let d = BigNum::from_u32(0x7b133399).unwrap();
+
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_bn(c"n", &n).unwrap();
+        builder.add_bn(c"e", &e).unwrap();
+        builder.add_bn(c"d", &d).unwrap();
+        let params = builder.to_param().unwrap();
+
+        for (param, expected) in [(c"n", n), (c"e", e), (c"d", d)] {
+            assert_bn_equal(&params, param, &expected);
+        }
+
+        assert_param(&params, c"group", true);
+    }
+
+    #[test]
+    fn test_param_builder_string() {
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_utf8_string(c"group", b"prime256v1").unwrap();
+        let params = builder.to_param().unwrap();
+
+        assert_param(&params, c"group", false);
+        assert_param(&params, c"n", true);
+    }
+
+    #[test]
+    fn test_param_builder_octet_string() {
+        let mut builder = OsslParamBuilder::new().unwrap();
+        builder.add_octet_string(c"pubkey", b"foobar").unwrap();
+        let params = builder.to_param().unwrap();
+
+        assert_param(&params, c"pubkey", false);
+        assert_param(&params, c"group", true);
+    }
+
+    #[test]
+    fn test_merge() {
+        let (n, e, d) = (0xbc747fc5, 0x10001, 0x7b133399);
+        let mut merged_params: OsslParamArray;
+
+        // Create a param array with just n in a scoped block so that bn_n, and the builder are dropped
+        {
+            let bn_n = BigNum::from_u32(n).unwrap();
+            let mut builder = OsslParamBuilder::new().unwrap();
+            builder.add_bn(c"n", &bn_n).unwrap();
+            merged_params = builder.to_param().unwrap();
+        }
+
+        // We should still be able to pull back n and get the correct value, but not e or d (yet)
+        let bn_n = BigNum::from_u32(n).unwrap();
+        assert_bn_equal(&merged_params, c"n", &bn_n);
+        assert_param(&merged_params, c"e", true);
+        assert_param(&merged_params, c"d", true);
+
+        // Create a new param array with just e and merge it in
+        {
+            let bn_e = BigNum::from_u32(e).unwrap();
+            let mut builder = OsslParamBuilder::new().unwrap();
+            builder.add_bn(c"e", &bn_e).unwrap();
+            let params = builder.to_param().unwrap();
+            merged_params = merged_params.merge(&params).unwrap();
+        }
+
+        // We should still be able to pull back n & e and get the correct value, but not d (yet)
+        let bn_e = BigNum::from_u32(e).unwrap();
+        assert_bn_equal(&merged_params, c"n", &bn_n);
+        assert_bn_equal(&merged_params, c"e", &bn_e);
+        assert_param(&merged_params, c"d", true);
+
+        // Again, create a new param array with just d and merge it in
+        {
+            let bn_d = BigNum::from_u32(d).unwrap();
+            let mut builder = OsslParamBuilder::new().unwrap();
+            builder.add_bn(c"d", &bn_d).unwrap();
+            let params = builder.to_param().unwrap();
+            merged_params = merged_params.merge(&params).unwrap();
+        }
+
+        // We should be able to pull all of n, e & d out and get the correct values
+        let bn_d = BigNum::from_u32(d).unwrap();
+        assert_bn_equal(&merged_params, c"n", &bn_n);
+        assert_bn_equal(&merged_params, c"e", &bn_e);
+        assert_bn_equal(&merged_params, c"d", &bn_d);
     }
 }
