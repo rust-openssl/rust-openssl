@@ -2053,7 +2053,10 @@ fn dtls_retransmits_a_lost_flight() {
     assert!(server_done.is_some(), "the server finished the handshake");
 }
 
+// BoringSSL and AWS-LC retransmit only from DTLSv1_handle_timeout, not when the handshake is
+// driven again.
 #[test]
+#[cfg(not(any(boringssl, awslc)))]
 fn dtls_driving_the_handshake_retransmits_an_expired_flight() {
     let to_server = DatagramPipe::default();
     let to_client = DatagramPipe::default();

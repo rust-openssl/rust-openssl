@@ -3267,8 +3267,9 @@ impl SslRef {
     ///
     /// DTLS runs over an unreliable transport, so a lost handshake flight must be sent again. When
     /// the underlying stream is nonblocking, wait no longer than this for incoming data before
-    /// calling [`SslStream::dtls_handle_timeout`], or simply driving the connection again: OpenSSL
-    /// also retransmits an expired flight when it next reads.
+    /// calling [`SslStream::dtls_handle_timeout`]. OpenSSL and LibreSSL also retransmit an expired
+    /// flight when they next read, so driving the connection again is enough there; BoringSSL and
+    /// AWS-LC retransmit only from `dtls_handle_timeout`.
     #[corresponds(DTLSv1_get_timeout)]
     pub fn dtls_timeout(&self) -> Option<Duration> {
         unsafe {
