@@ -6,6 +6,10 @@
 
 * Fixed an out-of-bounds write in `Signer::sign`, `Signer::sign_oneshot`, `MdCtxRef::digest_sign_final`, and `MdCtxRef::digest_sign` when the output buffer is shorter than the MAC, with HMAC, CMAC, and Poly1305 keys on OpenSSL 1.1.1 and LibreSSL. An error is now returned instead.
 
+### Added
+
+* Added `SslRef::dtls_timeout`, `SslStream::dtls_handle_timeout` and `MidHandshakeSslStream::dtls_handle_timeout`, to drive DTLS retransmissions over a nonblocking stream.
+
 ## [v0.10.83] - 2026-12-18
 
 ### Fixed
