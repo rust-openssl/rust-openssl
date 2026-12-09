@@ -3273,11 +3273,9 @@ impl SslRef {
     #[corresponds(DTLSv1_get_timeout)]
     pub fn dtls_timeout(&self) -> Option<Duration> {
         unsafe {
-            // BoringSSL and AWS-LC's bindings define their own `timeval`.
-            #[cfg(any(boringssl, awslc))]
-            let mut tv: ffi::timeval = mem::zeroed();
-            #[cfg(not(any(boringssl, awslc)))]
-            let mut tv: libc::timeval = mem::zeroed();
+            // The `timeval` type depends on the backend's bindings (libc's, or one bindgen
+            // generated), so it is inferred from `DTLSv1_get_timeout`'s parameter.
+            let mut tv = mem::zeroed();
             if ffi::DTLSv1_get_timeout(self.as_ptr(), &mut tv) > 0 {
                 Some(Duration::new(tv.tv_sec as u64, tv.tv_usec as u32 * 1000))
             } else {
