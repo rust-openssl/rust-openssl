@@ -37,6 +37,7 @@ pub const EVP_CIPHER_CTX_FLAG_WRAP_ALLOW: c_int = 0x1;
 
 pub const EVP_CIPH_MODE: c_ulong = 0xF0007;
 pub const EVP_CIPH_WRAP_MODE: c_ulong = 0x10002;
+pub const EVP_CIPH_FLAG_AEAD_CIPHER: c_ulong = 0x200000;
 
 pub const EVP_CTRL_GCM_SET_IVLEN: c_int = 0x9;
 pub const EVP_CTRL_GCM_GET_TAG: c_int = 0x10;

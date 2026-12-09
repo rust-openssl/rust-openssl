@@ -312,6 +312,30 @@ impl CipherCtxRef {
         false
     }
 
+    #[cfg(not(any(boringssl, awslc)))]
+    fn is_aead(&self) -> bool {
+        unsafe {
+            let cipher = EVP_CIPHER_CTX_get0_cipher(self.as_ptr());
+            if cipher.is_null() {
+                return false;
+            }
+            ffi::EVP_CIPHER_flags(cipher) & ffi::EVP_CIPH_FLAG_AEAD_CIPHER != 0
+        }
+    }
+
+    #[cfg(any(boringssl, awslc))]
+    fn is_aead(&self) -> bool {
+        unsafe {
+            let cipher = EVP_CIPHER_CTX_get0_cipher(self.as_ptr());
+            if cipher.is_null() {
+                return false;
+            }
+            // Local u32 constant matches EVP_CIPHER_flags' return type.
+            const EVP_CIPH_FLAG_AEAD_CIPHER: u32 = 0x800;
+            (ffi::EVP_CIPHER_flags(cipher) as u32) & EVP_CIPH_FLAG_AEAD_CIPHER != 0
+        }
+    }
+
     fn cipher_update_output_size(&self, input: &[u8]) -> Result<usize, ErrorStack> {
         // Wrap-mode ciphers have EVP_CIPH_FLAG_CUSTOM_CIPHER set and emit their
         // entire output in a single update call, so the usual
@@ -551,8 +575,15 @@ impl CipherCtxRef {
     /// Sets the total length of plaintext data.
     ///
     /// This is required for ciphers operating in CCM mode.
+    /// Returns an error when the cipher is not an AEAD.
     #[corresponds(EVP_CipherUpdate)]
     pub fn set_data_len(&mut self, len: usize) -> Result<(), ErrorStack> {
+        if !self.is_aead() {
+            return Err(ErrorStack::internal_error(
+                "plaintext length requires an AEAD cipher",
+            ));
+        }
+
         let len = c_int::try_from(len).unwrap();
 
         unsafe {
@@ -582,6 +613,8 @@ impl CipherCtxRef {
     /// Writes data into the context.
     ///
     /// Providing no output buffer will cause the input to be considered additional authenticated data (AAD).
+    /// That is only meaningful for AEAD ciphers, so passing no output buffer with a non-AEAD cipher returns
+    /// an error.
     ///
     /// Returns the number of bytes written to `output`.
     ///
@@ -595,6 +628,12 @@ impl CipherCtxRef {
         input: &[u8],
         output: Option<&mut [u8]>,
     ) -> Result<usize, ErrorStack> {
+        if output.is_none() && !self.is_aead() {
+            return Err(ErrorStack::internal_error(
+                "AAD update requires an AEAD cipher",
+            ));
+        }
+
         if let Some(output) = &output {
             let min_output_size = self.cipher_update_output_size(input)?;
             assert!(
@@ -624,6 +663,7 @@ impl CipherCtxRef {
     /// ciphers the output buffer size should be at least as big as
     /// the input buffer. For block ciphers the size of the output
     /// buffer depends on the state of partially updated blocks.
+    /// `output` of `None` is only valid for AEAD ciphers.
     #[corresponds(EVP_CipherUpdate)]
     pub unsafe fn cipher_update_unchecked(
         &mut self,
@@ -1422,5 +1462,29 @@ mod test {
         // write 32 bytes into the slice.
         let mut out = [0u8; 24];
         let _ = ctx.cipher_update(&pt, Some(&mut out));
+    }
+
+    #[test]
+    fn non_aead_cipher_update_none_errors() {
+        let cipher = Cipher::aes_128_cbc();
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        let mut ctx = CipherCtx::new().unwrap();
+        ctx.encrypt_init(Some(cipher), Some(&key), Some(&iv))
+            .unwrap();
+
+        assert!(ctx.cipher_update(&[0u8; 64], None).is_err());
+    }
+
+    #[test]
+    fn non_aead_set_data_len_errors() {
+        let cipher = Cipher::aes_128_cbc();
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        let mut ctx = CipherCtx::new().unwrap();
+        ctx.encrypt_init(Some(cipher), Some(&key), Some(&iv))
+            .unwrap();
+
+        assert!(ctx.set_data_len(64).is_err());
     }
 }
