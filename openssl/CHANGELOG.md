@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+* Added `SslRef::dtls_timeout`, `SslStream::dtls_handle_timeout` and `MidHandshakeSslStream::dtls_handle_timeout`, to drive DTLS retransmissions over a nonblocking stream.
+
 ## [v0.10.82] - 2026-11-01
 
 ### Fixed
