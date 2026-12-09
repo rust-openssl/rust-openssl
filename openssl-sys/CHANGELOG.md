@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+* Added `DTLS_CTRL_GET_TIMEOUT`, `DTLS_CTRL_HANDLE_TIMEOUT`, `DTLSv1_get_timeout` and `DTLSv1_handle_timeout`.
+
 ## [v0.9.118] - 2026-11-01
 
 ### Added
