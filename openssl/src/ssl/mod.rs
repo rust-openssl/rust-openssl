@@ -101,6 +101,7 @@ use std::path::Path;
 use std::ptr;
 use std::str;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
 
 pub use crate::ssl::connector::{
     ConnectConfiguration, SslAcceptor, SslAcceptorBuilder, SslConnector, SslConnectorBuilder,
@@ -3259,6 +3260,30 @@ impl SslRef {
         unsafe { cvt(ffi::SSL_set_mtu(self.as_ptr(), mtu as MtuTy) as c_int).map(|_| ()) }
     }
 
+    /// Returns the time left until the current DTLS flight is due to be retransmitted.
+    ///
+    /// Returns `None` if no DTLS retransmission timer is running, for example on a TLS connection
+    /// or once a DTLS handshake has completed and the peer's final flight has been received.
+    ///
+    /// DTLS runs over an unreliable transport, so a lost handshake flight must be sent again. When
+    /// the underlying stream is nonblocking, wait no longer than this for incoming data before
+    /// calling [`SslStream::dtls_handle_timeout`]. OpenSSL and LibreSSL also retransmit an expired
+    /// flight when they next read, so driving the connection again is enough there; BoringSSL and
+    /// AWS-LC retransmit only from `dtls_handle_timeout`.
+    #[corresponds(DTLSv1_get_timeout)]
+    pub fn dtls_timeout(&self) -> Option<Duration> {
+        unsafe {
+            // The `timeval` type depends on the backend's bindings (libc's, or one bindgen
+            // generated), so it is inferred from `DTLSv1_get_timeout`'s parameter.
+            let mut tv = mem::zeroed();
+            if ffi::DTLSv1_get_timeout(self.as_ptr(), &mut tv) > 0 {
+                Some(Duration::new(tv.tv_sec as u64, tv.tv_usec as u32 * 1000))
+            } else {
+                None
+            }
+        }
+    }
+
     /// Returns the PSK identity hint used during connection setup.
     ///
     /// May return `None` if no PSK identity hint was used during the connection setup.
@@ -3575,6 +3600,14 @@ impl<S> MidHandshakeSslStream<S>
 where
     S: Read + Write,
 {
+    /// Retransmits the current DTLS handshake flight if its retransmission timer has expired.
+    ///
+    /// See [`SslStream::dtls_handle_timeout`].
+    #[corresponds(DTLSv1_handle_timeout)]
+    pub fn dtls_handle_timeout(&mut self) -> Result<bool, Error> {
+        self.stream.dtls_handle_timeout()
+    }
+
     /// Restarts the handshake process.
     ///
     #[corresponds(SSL_do_handshake)]
@@ -3955,6 +3988,19 @@ impl<S: Read + Write> SslStream<S> {
             0 => Ok(ShutdownResult::Sent),
             1 => Ok(ShutdownResult::Received),
             n => Err(self.make_error(n)),
+        }
+    }
+
+    /// Retransmits the current DTLS flight if its retransmission timer has expired.
+    ///
+    /// Returns `Ok(true)` if the flight was retransmitted and `Ok(false)` if the timer has not yet
+    /// expired or no timer is running. See [`SslRef::dtls_timeout`] for how long to wait.
+    #[corresponds(DTLSv1_handle_timeout)]
+    pub fn dtls_handle_timeout(&mut self) -> Result<bool, Error> {
+        match unsafe { ffi::DTLSv1_handle_timeout(self.ssl.as_ptr()) } {
+            0 => Ok(false),
+            n if n > 0 => Ok(true),
+            n => Err(self.make_error(n as c_int)),
         }
     }
 
