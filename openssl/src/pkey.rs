@@ -49,8 +49,12 @@ use crate::ec::EcKey;
 use crate::error::ErrorStack;
 #[cfg(ossl300)]
 use crate::lib_ctx::LibCtxRef;
+#[cfg(ossl300)]
+use crate::ossl_param::OsslParamArray;
 #[cfg(any(ossl110, boringssl, libressl370, awslc))]
 use crate::pkey_ctx::PkeyCtx;
+#[cfg(ossl300)]
+use crate::pkey_ctx::Selection;
 use crate::rsa::Rsa;
 use crate::symm::Cipher;
 use crate::util::{invoke_passwd_cb, CallbackState};
@@ -259,6 +263,18 @@ impl<T> PKeyRef<T> {
     #[corresponds(EVP_PKEY_size)]
     pub fn size(&self) -> usize {
         unsafe { ffi::EVP_PKEY_size(self.as_ptr()) as usize }
+    }
+
+    /// Converts the `PKey` to an `OsslParamArray`.
+    ///
+    /// Use `selection` to control what parameters are included.
+    #[corresponds(EVP_PKEY_todata)]
+    #[cfg(ossl300)]
+    #[allow(dead_code)] // TODO: remove when used by non-deprecated key wrappers
+    pub(crate) fn to_data(&self, selection: Selection) -> Result<OsslParamArray, ErrorStack> {
+        let mut params = ptr::null_mut();
+        cvt(unsafe { ffi::EVP_PKEY_todata(self.as_ptr(), selection.into(), &mut params) })?;
+        Ok(unsafe { OsslParamArray::from_ptr(params) })
     }
 }
 
@@ -915,25 +931,16 @@ impl PKey<Private> {
         let mut builder = crate::ossl_param::OsslParamBuilder::new()?;
         builder.add_octet_string(c"seed", seed)?;
         let params = builder.to_param()?;
-        unsafe {
+        let mut ctx = unsafe {
             ffi::init();
-            let pkey_ctx = cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
+            PkeyCtx::<Private>::from_ptr(cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
                 ctx.map_or(ptr::null_mut(), ForeignTypeRef::as_ptr),
                 key_type.as_cstr().as_ptr(),
                 properties.map_or(ptr::null(), |s| s.as_ptr()),
-            ))?;
-            // Take ownership immediately so the context is freed on early return.
-            let pkey_ctx = PkeyCtx::<Private>::from_ptr(pkey_ctx);
-            cvt(ffi::EVP_PKEY_fromdata_init(pkey_ctx.as_ptr()))?;
-            let mut pkey: *mut ffi::EVP_PKEY = ptr::null_mut();
-            cvt(ffi::EVP_PKEY_fromdata(
-                pkey_ctx.as_ptr(),
-                &mut pkey,
-                ffi::EVP_PKEY_KEYPAIR,
-                params.as_ptr(),
-            ))?;
-            Ok(PKey::from_ptr(pkey))
-        }
+            ))?)
+        };
+        ctx.fromdata_init()?;
+        ctx.fromdata(&params, Selection::Keypair)
     }
 }
 
@@ -1090,8 +1097,12 @@ mod tests {
     use crate::dh::Dh;
     use crate::dsa::Dsa;
     use crate::ec::EcKey;
+    #[cfg(ossl300)]
+    use crate::encrypt::{Decrypter, Encrypter};
     use crate::error::Error;
     use crate::nid::Nid;
+    #[cfg(ossl300)]
+    use crate::pkey_ctx::pkey_from_params;
     use crate::rsa::Rsa;
     use crate::symm::Cipher;
 
@@ -1561,5 +1572,28 @@ mod tests {
 
         assert!(!pkey1.public_eq(&pkey2));
         assert!(Error::get().is_none());
+    }
+
+    #[cfg(ossl300)]
+    #[test]
+    fn test_todata() {
+        let data: &[u8] = b"hello, world";
+        let pkey1 = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+
+        // Encrypt some data using the generated pkey
+        let encrypter = Encrypter::new(&pkey1).unwrap();
+        let mut encrypted = vec![0u8; encrypter.encrypt_len(data).unwrap()];
+        encrypter.encrypt(data, &mut encrypted).unwrap();
+
+        // Convert the pkey to OSSL_PARAMs and back into a PKey
+        let params = pkey1.to_data(Selection::Keypair).unwrap();
+        let pkey2: PKey<Private> = pkey_from_params(Id::RSA, &params).unwrap();
+
+        // Decrypt the data using the new pkey
+        let decrypter = Decrypter::new(&pkey2).unwrap();
+        let mut decrypted = vec![0u8; decrypter.decrypt_len(&encrypted).unwrap()];
+        let decrypted_len = decrypter.decrypt(&encrypted, &mut decrypted).unwrap();
+        decrypted.truncate(decrypted_len);
+        assert_eq!(data, &decrypted);
     }
 }
