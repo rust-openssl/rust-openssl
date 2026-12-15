@@ -319,7 +319,15 @@ impl CipherCtxRef {
             if cipher.is_null() {
                 return false;
             }
-            ffi::EVP_CIPHER_flags(cipher) & ffi::EVP_CIPH_FLAG_AEAD_CIPHER != 0
+            let flagged = ffi::EVP_CIPHER_flags(cipher) & ffi::EVP_CIPH_FLAG_AEAD_CIPHER != 0;
+            // LibreSSL omits the AEAD flag on its built-in AES-CCM ciphers.
+            #[cfg(libressl)]
+            if !flagged {
+                return cipher == ffi::EVP_aes_128_ccm()
+                    || cipher == ffi::EVP_aes_192_ccm()
+                    || cipher == ffi::EVP_aes_256_ccm();
+            }
+            flagged
         }
     }
 
@@ -1462,6 +1470,24 @@ mod test {
         // write 32 bytes into the slice.
         let mut out = [0u8; 24];
         let _ = ctx.cipher_update(&pt, Some(&mut out));
+    }
+
+    #[cfg(libressl)]
+    #[test]
+    fn libressl_ccm_aead_classification() {
+        let mut ctx = CipherCtx::new().unwrap();
+        assert!(!ctx.is_aead());
+        for (cipher, expected) in [
+            (Cipher::aes_128_ccm(), true),
+            (Cipher::aes_128_cbc(), false),
+            (Cipher::aes_192_ccm(), true),
+            (Cipher::aes_128_xts(), false),
+            (Cipher::aes_256_ccm(), true),
+            (Cipher::aes_128_gcm(), true),
+        ] {
+            ctx.encrypt_init(Some(cipher), None, None).unwrap();
+            assert_eq!(ctx.is_aead(), expected, "{:?}", cipher.nid());
+        }
     }
 
     #[test]
