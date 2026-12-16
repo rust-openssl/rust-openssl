@@ -773,9 +773,9 @@ impl Asn1Object {
     /// Return the OID as an DER encoded array of bytes. This is the ASN.1
     /// value, not including tag or length.
     ///
-    /// Requires OpenSSL 1.1.1 or newer.
+    /// Requires AWS-LC or OpenSSL 1.1.1 or newer.
     #[corresponds(OBJ_get0_data)]
-    #[cfg(ossl111)]
+    #[cfg(any(ossl111, awslc))]
     pub fn as_slice(&self) -> &[u8] {
         unsafe {
             let len = ffi::OBJ_length(self.as_ptr());
@@ -1018,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(ossl111)]
+    #[cfg(any(ossl111, awslc))]
     fn object_to_slice() {
         let object = Asn1Object::from_str("2.16.840.1.101.3.4.2.1").unwrap();
         assert_eq!(
