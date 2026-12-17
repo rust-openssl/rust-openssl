@@ -2129,8 +2129,6 @@ impl SslCipherRef {
         }
     }
 
-    /// Returns the NID corresponding to the authentication.
-    ///
     /// Returns whether the cipher is AEAD (e.g. GCM or ChaCha20/Poly1305).
     #[corresponds(SSL_CIPHER_is_aead)]
     pub fn is_aead(&self) -> bool {
