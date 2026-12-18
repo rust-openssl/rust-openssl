@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+* Added `OSSL_STORE_open`, `OSSL_STORE_open_ex`, `OSSL_STORE_expect`, `OSSL_STORE_load`, `OSSL_STORE_eof`, `OSSL_STORE_error`, `OSSL_STORE_close`, the `OSSL_STORE_INFO_*` accessors, and the `OSSL_STORE_INFO_*` type constants.
+* Added `OSSL_PROVIDER_available`.
+
 ## [v0.9.118] - 2026-11-01
 
 ### Added

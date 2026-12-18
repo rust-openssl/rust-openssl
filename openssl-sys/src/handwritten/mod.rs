@@ -34,6 +34,8 @@ pub use self::sha::*;
 pub use self::srtp::*;
 pub use self::ssl::*;
 pub use self::stack::*;
+#[cfg(ossl300)]
+pub use self::store::*;
 #[cfg(ossl320)]
 pub use self::thread::*;
 pub use self::tls1::*;
@@ -78,6 +80,8 @@ mod sha;
 mod srtp;
 mod ssl;
 mod stack;
+#[cfg(ossl300)]
+mod store;
 #[cfg(ossl320)]
 mod thread;
 mod tls1;

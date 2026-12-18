@@ -63,6 +63,7 @@ const INCLUDES: &str = "
 #include <openssl/provider.h>
 #include <openssl/params.h>
 #include <openssl/param_build.h>
+#include <openssl/store.h>
 #endif
 
 #if OPENSSL_VERSION_NUMBER >= 0x30200000
@@ -148,6 +149,9 @@ pub fn run(include_dirs: &[PathBuf]) {
         .blocklist_function("ERR_vset_error")
         .blocklist_function("ERR_add_error_vdata")
         .blocklist_function("EVP_KDF_vctrl")
+        .blocklist_function("OSSL_STORE_vctrl")
+        .blocklist_function("OSSL_STORE_LOADER_set_ctrl")
+        .blocklist_type("OSSL_STORE_ctrl_fn")
         .blocklist_type("OSSL_FUNC_core_vset_error_fn")
         .blocklist_type("OSSL_FUNC_BIO_vprintf_fn")
         .blocklist_type("OSSL_FUNC_BIO_vsnprintf_fn")
