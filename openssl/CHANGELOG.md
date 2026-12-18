@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+* Added the `store` module with `Store`, `StoreInfo`, and `StoreInfoType` for loading keys, certificates, and CRLs from a URI on OpenSSL 3.0+.
+* Added `Provider::available`.
+
 ## [v0.10.82] - 2026-11-01
 
 ### Fixed

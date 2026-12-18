@@ -116,6 +116,8 @@ mod openssl {
     pub use self::srtp::*;
     pub use self::ssl::*;
     pub use self::ssl3::*;
+    #[cfg(ossl300)]
+    pub use self::store::*;
     pub use self::tls1::*;
     pub use self::types::*;
     pub use self::x509::*;
@@ -150,6 +152,8 @@ mod openssl {
     mod srtp;
     mod ssl;
     mod ssl3;
+    #[cfg(ossl300)]
+    mod store;
     mod tls1;
     mod types;
     mod x509;

@@ -63,6 +63,20 @@ impl Provider {
         }
     }
 
+    /// Returns `true` if a provider with the given name is loaded and available in the specified library context.
+    ///
+    /// If `ctx` is `None`, the default library context is checked.
+    #[corresponds(OSSL_PROVIDER_available)]
+    pub fn available(ctx: Option<&LibCtxRef>, name: &str) -> bool {
+        let name = CString::new(name).unwrap();
+        unsafe {
+            ffi::OSSL_PROVIDER_available(
+                ctx.map_or(ptr::null_mut(), ForeignTypeRef::as_ptr),
+                name.as_ptr(),
+            ) == 1
+        }
+    }
+
     /// Specifies the default search path that is to be used for looking for providers in the specified library context.
     /// If left unspecified, an environment variable and a fall back default value will be used instead
     ///
@@ -77,5 +91,21 @@ impl Provider {
             ))
             .map(|_| ())
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::lib_ctx::LibCtx;
+
+    #[test]
+    fn available() {
+        let ctx = LibCtx::new().unwrap();
+        assert!(!Provider::available(Some(&ctx), "no-such-provider"));
+
+        let _provider = Provider::load(Some(&ctx), "default").unwrap();
+        assert!(Provider::available(Some(&ctx), "default"));
+        assert!(!Provider::available(Some(&ctx), "no-such-provider"));
     }
 }
