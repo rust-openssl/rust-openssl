@@ -297,12 +297,25 @@ impl Signer<'_> {
         }
     }
 
+    fn check_output_len(&self, buf: &[u8]) -> Result<(), ErrorStack> {
+        // Not all key types treat the output length as a bound (HMAC, CMAC, and
+        // Poly1305 don't on OpenSSL 1.1.1 and LibreSSL), so check it here.
+        if buf.len() < self.len()? {
+            return Err(ErrorStack::internal_error(
+                "signature output buffer is too small",
+            ));
+        }
+        Ok(())
+    }
+
     /// Writes the signature into the provided buffer, returning the number of bytes written.
     ///
     /// This method will fail if the buffer is not large enough for the signature. Use the `len`
     /// method to get an upper bound on the required size.
     #[corresponds(EVP_DigestSignFinal)]
     pub fn sign(&self, buf: &mut [u8]) -> Result<usize, ErrorStack> {
+        self.check_output_len(buf)?;
+
         unsafe {
             let mut len = buf.len();
             cvt(ffi::EVP_DigestSignFinal(
@@ -339,6 +352,8 @@ impl Signer<'_> {
         sig_buf: &mut [u8],
         data_buf: &[u8],
     ) -> Result<usize, ErrorStack> {
+        self.check_output_len(sig_buf)?;
+
         unsafe {
             let mut sig_len = sig_buf.len();
             cvt(ffi::EVP_DigestSign(
@@ -820,5 +835,70 @@ mod test {
         verifier.set_rsa_mgf1_md(MessageDigest::sha256()).unwrap();
         verifier.update(&Vec::from_hex(INPUT).unwrap()).unwrap();
         assert!(verifier.verify(&signature).unwrap());
+    }
+
+    // The short buffers below are prefixes of larger ones, so that a write past
+    // the end of the output slice is detected rather than corrupting memory.
+
+    #[cfg(not(boringssl))]
+    fn check_sign_short_buffer(new_signer: impl Fn() -> Signer<'static>) {
+        let mut signer = new_signer();
+        signer.update(b"hello").unwrap();
+        let expected = signer.sign_to_vec().unwrap();
+
+        for short in [0, 1, expected.len() - 1] {
+            let mut signer = new_signer();
+            signer.update(b"hello").unwrap();
+            let mut buf = vec![0xaa; expected.len()];
+            assert!(signer.sign(&mut buf[..short]).is_err());
+            assert!(buf[short..].iter().all(|&b| b == 0xaa));
+
+            // The signer is still usable with a large enough buffer.
+            assert_eq!(signer.sign(&mut buf).unwrap(), expected.len());
+            assert_eq!(buf, expected);
+        }
+    }
+
+    #[test]
+    #[cfg(not(boringssl))]
+    fn hmac_sign_short_buffer() {
+        let key = PKey::hmac(b"secret").unwrap();
+        check_sign_short_buffer(|| Signer::new(MessageDigest::sha512(), &key).unwrap());
+    }
+
+    #[test]
+    #[cfg(all(not(any(boringssl, awslc)), ossl110))]
+    fn cmac_sign_short_buffer() {
+        let key = PKey::cmac(&crate::symm::Cipher::aes_128_cbc(), &[1; 16]).unwrap();
+        check_sign_short_buffer(|| Signer::new_without_digest(&key).unwrap());
+    }
+
+    #[test]
+    #[cfg(ossl111)]
+    fn poly1305_sign_short_buffer() {
+        let key = PKey::private_key_from_raw_bytes(&[1; 32], crate::pkey::Id::POLY1305).unwrap();
+        check_sign_short_buffer(|| Signer::new_without_digest(&key).unwrap());
+    }
+
+    #[test]
+    #[cfg(any(ossl111, libressl370, awslc))]
+    fn hmac_sign_oneshot_short_buffer() {
+        let key = PKey::hmac(b"secret").unwrap();
+        let mut signer = Signer::new(MessageDigest::sha512(), &key).unwrap();
+        let expected = signer.sign_oneshot_to_vec(b"hello").unwrap();
+
+        for short in [0, 1, expected.len() - 1] {
+            let mut signer = Signer::new(MessageDigest::sha512(), &key).unwrap();
+            let mut buf = vec![0xaa; expected.len()];
+            assert!(signer.sign_oneshot(&mut buf[..short], b"hello").is_err());
+            assert!(buf[short..].iter().all(|&b| b == 0xaa));
+
+            // The signer is still usable with a large enough buffer.
+            assert_eq!(
+                signer.sign_oneshot(&mut buf, b"hello").unwrap(),
+                expected.len()
+            );
+            assert_eq!(buf, expected);
+        }
     }
 }
