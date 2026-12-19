@@ -279,9 +279,21 @@ impl MdCtxRef {
     ///
     /// If `out` is set to `None`, an upper bound on the number of bytes required for the output buffer will be
     /// returned.
+    ///
+    /// Returns an error if `out` is shorter than the length returned when `out` is `None`.
     #[corresponds(EVP_DigestSignFinal)]
     #[inline]
     pub fn digest_sign_final(&mut self, out: Option<&mut [u8]>) -> Result<usize, ErrorStack> {
+        // Not all key types treat the output length as a bound (HMAC, CMAC, and
+        // Poly1305 don't on OpenSSL 1.1.1 and LibreSSL), so check it here.
+        if let Some(buf) = &out {
+            if buf.len() < self.digest_sign_final(None)? {
+                return Err(ErrorStack::internal_error(
+                    "signature output buffer is too small",
+                ));
+            }
+        }
+
         let mut len = out.as_ref().map_or(0, |b| b.len());
 
         unsafe {
@@ -336,11 +348,23 @@ impl MdCtxRef {
     /// If `to` is set to `None`, an upper bound on the number of bytes required for the output buffer will be
     /// returned.
     ///
+    /// Returns an error if `to` is shorter than the length returned when `to` is `None`.
+    ///
     /// Requires OpenSSL 1.1.1 or newer.
     #[corresponds(EVP_DigestSign)]
     #[cfg(any(ossl111, boringssl, awslc, libressl))]
     #[inline]
     pub fn digest_sign(&mut self, from: &[u8], to: Option<&mut [u8]>) -> Result<usize, ErrorStack> {
+        // Not all key types treat the output length as a bound (HMAC, CMAC, and
+        // Poly1305 don't on OpenSSL 1.1.1 and LibreSSL), so check it here.
+        if let Some(buf) = &to {
+            if buf.len() < self.digest_sign(from, None)? {
+                return Err(ErrorStack::internal_error(
+                    "signature output buffer is too small",
+                ));
+            }
+        }
+
         let mut len = to.as_ref().map_or(0, |b| b.len());
 
         unsafe {
@@ -561,5 +585,38 @@ mod test {
         ctx.digest_update(b"Some Crypto Text").unwrap();
         let mut digest = [0; 16];
         assert!(ctx.digest_final(&mut digest).is_err());
+    }
+
+    #[test]
+    #[cfg(not(boringssl))]
+    fn digest_sign_final_short_buffer() {
+        let key = PKey::hmac(b"secret").unwrap();
+        // The output slice is a prefix of a larger buffer, so that a write past
+        // its end is detected rather than corrupting memory.
+        let mut buf = [0xaa; 64];
+
+        let mut ctx = MdCtx::new().unwrap();
+        ctx.digest_sign_init(Some(Md::sha512()), &key).unwrap();
+        ctx.digest_sign_update(b"hello").unwrap();
+        assert!(ctx.digest_sign_final(Some(&mut buf[..16])).is_err());
+        assert!(buf[16..].iter().all(|&b| b == 0xaa));
+
+        // The context is still usable with a large enough buffer.
+        assert_eq!(ctx.digest_sign_final(Some(&mut buf)).unwrap(), 64);
+    }
+
+    #[test]
+    #[cfg(any(ossl111, awslc, libressl))]
+    fn digest_sign_short_buffer() {
+        let key = PKey::hmac(b"secret").unwrap();
+        let mut buf = [0xaa; 64];
+
+        let mut ctx = MdCtx::new().unwrap();
+        ctx.digest_sign_init(Some(Md::sha512()), &key).unwrap();
+        assert!(ctx.digest_sign(b"hello", Some(&mut buf[..16])).is_err());
+        assert!(buf[16..].iter().all(|&b| b == 0xaa));
+
+        // The context is still usable with a large enough buffer.
+        assert_eq!(ctx.digest_sign(b"hello", Some(&mut buf)).unwrap(), 64);
     }
 }
