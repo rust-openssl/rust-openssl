@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [v0.10.83] - 2026-12-18
+
+### Fixed
+
+* Fixed undefined behavior in the PSK and PEM password callbacks, which exposed uninitialized buffers to safe code. The buffers are now zeroed.
+* Fixed undefined behavior in `aes::wrap_key`, `aes::unwrap_key`, and `SslStream::read_early_data`, which wrote through a pointer derived from a shared reference.
+* Fixed a memory leak in `PkeyCtxRef::set_rsa_oaep_label`, `Encrypter::set_rsa_oaep_label`, and `Decrypter::set_rsa_oaep_label` on OpenSSL 3.0 and later.
+
+### Added
+
+* `X509Ref::authority_issuer` and `X509Ref::authority_serial` are now available on AWS-LC.
+* `Asn1Object::as_slice` is now available on all supported libraries.
+* `SslOptions::IGNORE_UNEXPECTED_EOF` is now available on AWS-LC.
+
+### Changed
+
+* `ToOwned` and `Clone` implementations now abort instead of panicking if incrementing the reference count fails.
+* Raised the minimum `openssl-macros` version to 0.1.2, which uses `syn` 3.
+
 ## [v0.10.82] - 2026-11-01
 
 ### Fixed
@@ -1142,7 +1161,8 @@
 
 Look at the [release tags] for information about older releases.
 
-[Unreleased]: https://github.com/rust-openssl/rust-openssl/compare/openssl-v0.10.82...master
+[Unreleased]: https://github.com/rust-openssl/rust-openssl/compare/openssl-v0.10.83...master
+[v0.10.83]: https://github.com/rust-openssl/rust-openssl/compare/openssl-v0.10.82...openssl-v0.10.83
 [v0.10.82]: https://github.com/rust-openssl/rust-openssl/compare/openssl-v0.10.81...openssl-v0.10.82
 [v0.10.81]: https://github.com/rust-openssl/rust-openssl/compare/openssl-v0.10.80...openssl-v0.10.81
 [v0.10.80]: https://github.com/rust-openssl/rust-openssl/compare/openssl-v0.10.79...openssl-v0.10.80

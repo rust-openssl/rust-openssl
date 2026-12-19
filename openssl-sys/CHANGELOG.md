@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [v0.9.119] - 2026-12-18
+
+### Added
+
+* `OBJ_length` and `OBJ_get0_data` are now available on all supported libraries.
+* `SSL_OP_IGNORE_UNEXPECTED_EOF` is now available on AWS-LC.
+
+### Changed
+
+* The `vendored` feature now builds OpenSSL 4, as `openssl-src` no longer maintains its 300.x release line.
+* Bumped `aws-lc-sys` to 0.47.
+* Bumped `bindgen` to 0.73.
+* `EVP_PKEY_CTX_set_rsa_oaep_md` and `EVP_PKEY_CTX_set0_rsa_oaep_label` now link to the library functions on OpenSSL 3.0 and later.
+
+### Fixed
+
+* Fixed building against BoringSSL with `bindgen` on Windows.
+
 ## [v0.9.118] - 2026-11-01
 
 ### Added
@@ -778,7 +796,8 @@ Fixed builds against OpenSSL built with `no-cast`.
 * Added `X509_verify` and `X509_REQ_verify`.
 * Added `EVP_MD_type` and `EVP_GROUP_get_curve_name`.
 
-[Unreleased]: https://github.com/rust-openssl/rust-openssl/compare/openssl-sys-v0.9.118...master
+[Unreleased]: https://github.com/rust-openssl/rust-openssl/compare/openssl-sys-v0.9.119...master
+[v0.9.119]: https://github.com/rust-openssl/rust-openssl/compare/openssl-sys-v0.9.118...openssl-sys-v0.9.119
 [v0.9.118]: https://github.com/rust-openssl/rust-openssl/compare/openssl-sys-v0.9.117...openssl-sys-v0.9.118
 [v0.9.117]: https://github.com/rust-openssl/rust-openssl/compare/openssl-sys-v0.9.116...openssl-sys-v0.9.117
 [v0.9.116]: https://github.com/rust-openssl/rust-openssl/compare/openssl-sys-v0.9.115...openssl-sys-v0.9.116
