@@ -6,17 +6,31 @@
 //! without the private key.
 
 use foreign_types::{ForeignType, ForeignTypeRef};
-#[cfg(not(any(boringssl, awslc)))]
+#[cfg(not(any(boringssl, awslc, ossl300)))]
 use libc::c_int;
 use std::fmt;
 use std::mem;
 use std::ptr;
 
 use crate::bn::{BigNum, BigNumRef};
+#[cfg(not(ossl300))]
+use crate::cvt;
+use crate::cvt_p;
 use crate::error::ErrorStack;
+#[cfg(ossl300)]
+use crate::ossl_encdec::Structure;
+#[cfg(ossl300)]
+use crate::ossl_encdec::{Decoder, KeyFormat};
+#[cfg(ossl300)]
+use crate::ossl_param::OsslParamBuilder;
+#[cfg(not(boringssl))]
+use crate::pkey::Id;
 use crate::pkey::{HasParams, HasPrivate, HasPublic, Params, Private, Public};
+#[cfg(not(boringssl))]
+use crate::pkey_ctx::PkeyCtx;
+#[cfg(ossl300)]
+use crate::pkey_ctx::{pkey_from_params, Selection};
 use crate::util::ForeignTypeRefExt;
-use crate::{cvt, cvt_p};
 use openssl_macros::corresponds;
 
 generic_foreign_type_and_impl_send_sync! {
@@ -59,14 +73,19 @@ generic_foreign_type_and_impl_send_sync! {
     ///
     /// [`Dsa`]: struct.Dsa.html
     pub struct DsaRef<T>;
+
+    type key_type = KeyType::DSA;
+    pkey_type = dsa;
 }
 
+#[cfg(not(ossl300))]
 impl<T> Clone for Dsa<T> {
     fn clone(&self) -> Dsa<T> {
         (**self).to_owned()
     }
 }
 
+#[cfg(not(ossl300))]
 impl<T> ToOwned for DsaRef<T> {
     type Owned = Dsa<T>;
 
@@ -87,25 +106,34 @@ where
         /// Serializes the public key into a PEM-encoded SubjectPublicKeyInfo structure.
         ///
         /// The output will have a header of `-----BEGIN PUBLIC KEY-----`.
-        #[corresponds(PEM_write_bio_DSA_PUBKEY)]
+        #[cfg_attr(not(ossl300), corresponds(PEM_write_bio_DSA_PUBKEY))]
         public_key_to_pem,
+        Selection::PublicKey,
+        Structure::SubjectPublicKeyInfo,
         ffi::PEM_write_bio_DSA_PUBKEY
     }
 
     to_der! {
         /// Serializes the public key into a DER-encoded SubjectPublicKeyInfo structure.
-        #[corresponds(i2d_DSA_PUBKEY)]
+        #[cfg_attr(not(ossl300), corresponds(i2d_DSA_PUBKEY))]
         public_key_to_der,
+        Selection::PublicKey,
+        Structure::SubjectPublicKeyInfo,
         ffi::i2d_DSA_PUBKEY
     }
 
     /// Returns a reference to the public key component of `self`.
-    #[corresponds(DSA_get0_key)]
-    pub fn pub_key(&self) -> &BigNumRef {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_key))]
+    pub fn pub_key(&self) -> BigNum {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"pub").unwrap();
+
+        #[cfg(not(ossl300))]
         unsafe {
             let mut pub_key = ptr::null();
             DSA_get0_key(self.as_ptr(), &mut pub_key, ptr::null_mut());
-            BigNumRef::from_const_ptr(pub_key)
+            pub_key = ffi::BN_dup(pub_key);
+            BigNum::from_const_ptr(pub_key)
         }
     }
 }
@@ -118,30 +146,39 @@ where
         /// Serializes the private key to a PEM-encoded DSAPrivateKey structure.
         ///
         /// The output will have a header of `-----BEGIN DSA PRIVATE KEY-----`.
-        #[corresponds(PEM_write_bio_DSAPrivateKey)]
+        #[cfg_attr(not(ossl300), corresponds(PEM_write_bio_DSAPrivateKey))]
         private_key_to_pem,
         /// Serializes the private key to a PEM-encoded encrypted DSAPrivateKey structure.
         ///
         /// The output will have a header of `-----BEGIN DSA PRIVATE KEY-----`.
-        #[corresponds(PEM_write_bio_DSAPrivateKey)]
+        #[cfg_attr(not(ossl300), corresponds(PEM_write_bio_DSAPrivateKey))]
         private_key_to_pem_passphrase,
+        Selection::Keypair,
+        Structure::TypeSpecific,
         ffi::PEM_write_bio_DSAPrivateKey
     }
 
     to_der! {
         /// Serializes the private_key to a DER-encoded `DSAPrivateKey` structure.
-        #[corresponds(i2d_DSAPrivateKey)]
+        #[cfg_attr(not(ossl300), corresponds(i2d_DSAPrivateKey))]
         private_key_to_der,
+        Selection::Keypair,
+        Structure::TypeSpecific,
         ffi::i2d_DSAPrivateKey
     }
 
     /// Returns a reference to the private key component of `self`.
-    #[corresponds(DSA_get0_key)]
-    pub fn priv_key(&self) -> &BigNumRef {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_key))]
+    pub fn priv_key(&self) -> BigNum {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"priv").unwrap();
+
+        #[cfg(not(ossl300))]
         unsafe {
             let mut priv_key = ptr::null();
             DSA_get0_key(self.as_ptr(), ptr::null_mut(), &mut priv_key);
-            BigNumRef::from_const_ptr(priv_key)
+            priv_key = ffi::BN_dup(priv_key);
+            BigNum::from_const_ptr(priv_key)
         }
     }
 }
@@ -151,27 +188,37 @@ where
     T: HasParams,
 {
     /// Returns the maximum size of the signature output by `self` in bytes.
-    #[corresponds(DSA_size)]
+    #[cfg_attr(not(ossl300), corresponds(DSA_size))]
     pub fn size(&self) -> u32 {
-        unsafe { ffi::DSA_size(self.as_ptr()) as u32 }
+        #[cfg(ossl300)]
+        return self.0.size() as u32;
+
+        #[cfg(not(ossl300))]
+        unsafe {
+            ffi::DSA_size(self.as_ptr()) as u32
+        }
     }
 
     /// Returns the DSA prime parameter of `self`.
     ///
     /// Panics if `self` has no prime parameter set. Use [`DsaRef::p_opt`] to
     /// handle that case without a panic.
-    #[corresponds(DSA_get0_pqg)]
-    pub fn p(&self) -> &BigNumRef {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_pqg))]
+    pub fn p(&self) -> BigNum {
         self.p_opt().expect("DSA has no p parameter")
     }
 
     /// Returns the DSA prime parameter of `self`, or `None` if it is not set.
-    #[corresponds(DSA_get0_pqg)]
-    pub fn p_opt(&self) -> Option<&BigNumRef> {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_pqg))]
+    pub fn p_opt(&self) -> Option<BigNum> {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"p").ok();
+
+        #[cfg(not(ossl300))]
         unsafe {
             let mut p = ptr::null();
             DSA_get0_pqg(self.as_ptr(), &mut p, ptr::null_mut(), ptr::null_mut());
-            BigNumRef::from_const_ptr_opt(p)
+            BigNum::from_ptr_opt(p)
         }
     }
 
@@ -179,19 +226,23 @@ where
     ///
     /// Panics if `self` has no sub-prime parameter set. Use [`DsaRef::q_opt`]
     /// to handle that case without a panic.
-    #[corresponds(DSA_get0_pqg)]
-    pub fn q(&self) -> &BigNumRef {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_pqg))]
+    pub fn q(&self) -> BigNum {
         self.q_opt().expect("DSA has no q parameter")
     }
 
     /// Returns the DSA sub-prime parameter of `self`, or `None` if it is not
     /// set.
-    #[corresponds(DSA_get0_pqg)]
-    pub fn q_opt(&self) -> Option<&BigNumRef> {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_pqg))]
+    pub fn q_opt(&self) -> Option<BigNum> {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"q").ok();
+
+        #[cfg(not(ossl300))]
         unsafe {
             let mut q = ptr::null();
             DSA_get0_pqg(self.as_ptr(), ptr::null_mut(), &mut q, ptr::null_mut());
-            BigNumRef::from_const_ptr_opt(q)
+            BigNum::from_const_ptr_opt(q)
         }
     }
 
@@ -199,14 +250,18 @@ where
     ///
     /// Panics if `self` has no base parameter set. Use [`DsaRef::g_opt`] to
     /// handle that case without a panic.
-    #[corresponds(DSA_get0_pqg)]
-    pub fn g(&self) -> &BigNumRef {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_pqg))]
+    pub fn g(&self) -> BigNum {
         self.g_opt().expect("DSA has no g parameter")
     }
 
     /// Returns the DSA base parameter of `self`, or `None` if it is not set.
-    #[corresponds(DSA_get0_pqg)]
-    pub fn g_opt(&self) -> Option<&BigNumRef> {
+    #[cfg_attr(not(ossl300), corresponds(DSA_get0_pqg))]
+    pub fn g_opt(&self) -> Option<BigNum> {
+        #[cfg(ossl300)]
+        return self.0.get_bn_param(c"g").ok();
+
+        #[cfg(not(ossl300))]
         unsafe {
             let mut g = ptr::null();
             DSA_get0_pqg(self.as_ptr(), ptr::null_mut(), ptr::null_mut(), &mut g);
@@ -230,13 +285,24 @@ where
 
 #[cfg(any(boringssl, awslc))]
 type BitType = libc::c_uint;
-#[cfg(not(any(boringssl, awslc)))]
+#[cfg(not(any(boringssl, awslc, ossl300)))]
 type BitType = c_int;
 
 impl Dsa<Params> {
     /// Creates a DSA params based upon the given parameters.
-    #[corresponds(DSA_set0_pqg)]
+    #[cfg_attr(not(ossl300), corresponds(DSA_set0_pqg))]
     pub fn from_pqg(p: BigNum, q: BigNum, g: BigNum) -> Result<Dsa<Params>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"p", &p)?;
+            builder.add_bn(c"q", &q)?;
+            builder.add_bn(c"g", &g)?;
+            let params = builder.to_param()?;
+            pkey_from_params(Id::DSA, &params)?.dsa()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dsa = Dsa::from_ptr(cvt_p(ffi::DSA_new())?);
             cvt(DSA_set0_pqg(dsa.0, p.as_ptr(), q.as_ptr(), g.as_ptr()))?;
@@ -246,9 +312,18 @@ impl Dsa<Params> {
     }
 
     /// Generates DSA params based on the given number of bits.
-    #[corresponds(DSA_generate_parameters_ex)]
+    #[cfg_attr(not(ossl300), corresponds(DSA_generate_parameters_ex))]
+    #[cfg(not(boringssl))]
     pub fn generate_params(bits: u32) -> Result<Dsa<Params>, ErrorStack> {
-        ffi::init();
+        let mut ctx = PkeyCtx::new_id(Id::DSA)?;
+        ctx.paramgen_init()?;
+        ctx.set_dsa_paramgen_bits(bits)?;
+        ctx.paramgen()?.dsa()
+    }
+
+    /// Generates DSA params based on the given number of bits.
+    #[cfg(boringssl)]
+    pub fn generate_params(bits: u32) -> Result<Dsa<Params>, ErrorStack> {
         unsafe {
             let dsa = Dsa::from_ptr(cvt_p(ffi::DSA_new())?);
             cvt(ffi::DSA_generate_parameters_ex(
@@ -265,8 +340,16 @@ impl Dsa<Params> {
     }
 
     /// Generates a private key based on the DSA params.
-    #[corresponds(DSA_generate_key)]
+    #[cfg_attr(not(ossl300), corresponds(DSA_generate_key))]
     pub fn generate_key(self) -> Result<Dsa<Private>, ErrorStack> {
+        #[cfg(ossl300)]
+        return {
+            let mut ctx = PkeyCtx::new(&self.0)?;
+            ctx.keygen_init()?;
+            ctx.keygen()?.dsa()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dsa_ptr = self.0;
             cvt(ffi::DSA_generate_key(dsa_ptr))?;
@@ -297,7 +380,19 @@ impl Dsa<Private> {
         priv_key: BigNum,
         pub_key: BigNum,
     ) -> Result<Dsa<Private>, ErrorStack> {
-        ffi::init();
+        #[cfg(ossl300)]
+        return {
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"p", &p)?;
+            builder.add_bn(c"q", &q)?;
+            builder.add_bn(c"g", &g)?;
+            builder.add_bn(c"priv", &priv_key)?;
+            builder.add_bn(c"pub", &pub_key)?;
+            let params = builder.to_param()?;
+            pkey_from_params(Id::DSA, &params)?.dsa()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dsa = Dsa::from_ptr(cvt_p(ffi::DSA_new())?);
             cvt(DSA_set0_pqg(dsa.0, p.as_ptr(), q.as_ptr(), g.as_ptr()))?;
@@ -313,11 +408,17 @@ impl Dsa<Public> {
     /// Decodes a PEM-encoded SubjectPublicKeyInfo structure containing a DSA key.
     ///
     /// The input should have a header of `-----BEGIN PUBLIC KEY-----`.
-    ///
-    /// A key whose AlgorithmIdentifier carries no DSA parameters is rejected.
-    #[corresponds(PEM_read_bio_DSA_PUBKEY)]
+    #[cfg_attr(not(ossl300), corresponds(PEM_read_bio_DSA_PUBKEY))]
     pub fn public_key_from_pem(pem: &[u8]) -> Result<Dsa<Public>, ErrorStack> {
-        unsafe {
+        #[cfg(ossl300)]
+        let key: Dsa<Public> = Decoder::new()
+            .set_format(KeyFormat::Pem)
+            .set_structure(Structure::SubjectPublicKeyInfo)
+            .decode(pem)?
+            .try_into()?;
+
+        #[cfg(not(ossl300))]
+        let key = unsafe {
             crate::init();
             let bio = crate::bio::MemBioSlice::new(pem)?;
             let dsa = cvt_p(ffi::PEM_read_bio_DSA_PUBKEY(
@@ -327,24 +428,19 @@ impl Dsa<Public> {
                 ptr::null_mut(),
             ))
             .map(|p| Dsa::from_ptr(p))?;
-            check_pqg(&dsa)?;
-            Ok(dsa)
-        }
+            dsa
+        };
+        check_pqg(&key)?;
+        Ok(key)
     }
 
-    /// Decodes a DER-encoded SubjectPublicKeyInfo structure containing a DSA key.
-    ///
-    /// A key whose AlgorithmIdentifier carries no DSA parameters is rejected.
-    #[corresponds(d2i_DSA_PUBKEY)]
-    pub fn public_key_from_der(der: &[u8]) -> Result<Dsa<Public>, ErrorStack> {
-        unsafe {
-            ffi::init();
-            let len = ::std::cmp::min(der.len(), libc::c_long::MAX as usize) as libc::c_long;
-            let dsa = cvt_p(ffi::d2i_DSA_PUBKEY(ptr::null_mut(), &mut der.as_ptr(), len))
-                .map(|p| Dsa::from_ptr(p))?;
-            check_pqg(&dsa)?;
-            Ok(dsa)
-        }
+    from_der! {
+        /// Decodes a DER-encoded SubjectPublicKeyInfo structure containing a DSA key.
+        #[cfg_attr(not(ossl300), corresponds(d2i_DSA_PUBKEY))]
+        public_key_from_der,
+        Dsa<Public>,
+        Structure::SubjectPublicKeyInfo,
+        ffi::d2i_DSA_PUBKEY
     }
 
     /// Create a new DSA key with only public components.
@@ -357,7 +453,18 @@ impl Dsa<Public> {
         g: BigNum,
         pub_key: BigNum,
     ) -> Result<Dsa<Public>, ErrorStack> {
-        ffi::init();
+        #[cfg(ossl300)]
+        return {
+            let mut builder = OsslParamBuilder::new()?;
+            builder.add_bn(c"p", &p)?;
+            builder.add_bn(c"q", &q)?;
+            builder.add_bn(c"g", &g)?;
+            builder.add_bn(c"pub", &pub_key)?;
+            let params = builder.to_param()?;
+            pkey_from_params(Id::DSA, &params)?.dsa()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             let dsa = Dsa::from_ptr(cvt_p(ffi::DSA_new())?);
             cvt(DSA_set0_pqg(dsa.0, p.as_ptr(), q.as_ptr(), g.as_ptr()))?;
@@ -375,6 +482,7 @@ impl<T> fmt::Debug for Dsa<T> {
     }
 }
 
+#[cfg(not(ossl300))]
 use ffi::{DSA_get0_key, DSA_get0_pqg, DSA_set0_key, DSA_set0_pqg};
 
 foreign_type_and_impl_send_sync! {
@@ -506,6 +614,8 @@ mod test {
     use crate::pkey::PKey;
     #[cfg(not(any(boringssl, awslc_fips)))]
     use crate::sign::{Signer, Verifier};
+    use crate::symm::Cipher;
+    use std::str::from_utf8;
 
     #[test]
     pub fn test_generate() {
@@ -521,8 +631,8 @@ mod test {
         let pub_key = dsa.pub_key();
         let mut ctx = BigNumContext::new().unwrap();
         let mut calc = BigNum::new().unwrap();
-        calc.mod_exp(g, priv_key, p, &mut ctx).unwrap();
-        assert_eq!(&calc, pub_key)
+        calc.mod_exp(&g, &priv_key, &p, &mut ctx).unwrap();
+        assert_eq!(&calc, &pub_key)
     }
 
     #[test]
@@ -534,11 +644,11 @@ mod test {
         let pub_key = BigNum::from_u32(207).unwrap();
 
         let dsa = Dsa::from_private_components(p, q, g, priv_key, pub_key).unwrap();
-        assert_eq!(dsa.pub_key(), &BigNum::from_u32(207).unwrap());
-        assert_eq!(dsa.priv_key(), &BigNum::from_u32(15).unwrap());
-        assert_eq!(dsa.p(), &BigNum::from_u32(283).unwrap());
-        assert_eq!(dsa.q(), &BigNum::from_u32(47).unwrap());
-        assert_eq!(dsa.g(), &BigNum::from_u32(60).unwrap());
+        assert_eq!(dsa.pub_key(), BigNum::from_u32(207).unwrap());
+        assert_eq!(dsa.priv_key(), BigNum::from_u32(15).unwrap());
+        assert_eq!(dsa.p(), BigNum::from_u32(283).unwrap());
+        assert_eq!(dsa.q(), BigNum::from_u32(47).unwrap());
+        assert_eq!(dsa.g(), BigNum::from_u32(60).unwrap());
     }
 
     #[test]
@@ -549,25 +659,20 @@ mod test {
         let pub_key = BigNum::from_u32(207).unwrap();
 
         let dsa = Dsa::from_public_components(p, q, g, pub_key).unwrap();
-        assert_eq!(dsa.pub_key(), &BigNum::from_u32(207).unwrap());
-        assert_eq!(dsa.p(), &BigNum::from_u32(283).unwrap());
-        assert_eq!(dsa.q(), &BigNum::from_u32(47).unwrap());
-        assert_eq!(dsa.g(), &BigNum::from_u32(60).unwrap());
+        assert_eq!(dsa.pub_key(), BigNum::from_u32(207).unwrap());
+        assert_eq!(dsa.p(), BigNum::from_u32(283).unwrap());
+        assert_eq!(dsa.q(), BigNum::from_u32(47).unwrap());
+        assert_eq!(dsa.g(), BigNum::from_u32(60).unwrap());
     }
 
     #[test]
     fn test_params() {
         let params = Dsa::generate_params(1024).unwrap();
-        let p = params.p().to_owned().unwrap();
-        let q = params.q().to_owned().unwrap();
-        let g = params.g().to_owned().unwrap();
+        let p = params.p();
+        let q = params.q();
+        let g = params.g();
         let key = params.generate_key().unwrap();
-        let params2 = Dsa::from_pqg(
-            key.p().to_owned().unwrap(),
-            key.q().to_owned().unwrap(),
-            key.g().to_owned().unwrap(),
-        )
-        .unwrap();
+        let params2 = Dsa::from_pqg(key.p(), key.q(), key.g()).unwrap();
         assert_eq!(p, *params2.p());
         assert_eq!(q, *params2.q());
         assert_eq!(g, *params2.g());
@@ -587,22 +692,17 @@ mod test {
         let priv_key = dsa_ref.priv_key();
 
         let priv_key = Dsa::from_private_components(
-            BigNumRef::to_owned(p).unwrap(),
-            BigNumRef::to_owned(q).unwrap(),
-            BigNumRef::to_owned(g).unwrap(),
-            BigNumRef::to_owned(priv_key).unwrap(),
-            BigNumRef::to_owned(pub_key).unwrap(),
+            p.clone(),
+            q.clone(),
+            g.clone(),
+            priv_key.clone(),
+            pub_key.clone(),
         )
         .unwrap();
         let priv_key = PKey::from_dsa(priv_key).unwrap();
 
-        let pub_key = Dsa::from_public_components(
-            BigNumRef::to_owned(p).unwrap(),
-            BigNumRef::to_owned(q).unwrap(),
-            BigNumRef::to_owned(g).unwrap(),
-            BigNumRef::to_owned(pub_key).unwrap(),
-        )
-        .unwrap();
+        let pub_key =
+            Dsa::from_public_components(p.clone(), q.clone(), g.clone(), pub_key.clone()).unwrap();
         let pub_key = PKey::from_dsa(pub_key).unwrap();
 
         let mut signer = Signer::new(MessageDigest::sha256(), &priv_key).unwrap();
@@ -669,6 +769,15 @@ mod test {
     ];
 
     fn dsa_without_params() -> Dsa<Params> {
+        #[cfg(ossl300)]
+        return {
+            let mut builder = OsslParamBuilder::new().unwrap();
+            builder.add_utf8_string(c"alg", b"DSA").unwrap();
+            let params = builder.to_param().unwrap();
+            pkey_from_params(Id::DSA, &params).unwrap().dsa().unwrap()
+        };
+
+        #[cfg(not(ossl300))]
         unsafe {
             ffi::init();
             Dsa::from_ptr(cvt_p(ffi::DSA_new()).unwrap())
@@ -692,5 +801,64 @@ mod test {
     #[should_panic(expected = "DSA has no p parameter")]
     fn p_panics_without_params() {
         dsa_without_params().p();
+    }
+
+    #[test]
+    fn test_private_key_to_pem() {
+        let key = Dsa::generate(1024).unwrap();
+        let pem = key.private_key_to_pem().unwrap();
+        let pem_str = from_utf8(&pem).unwrap();
+        assert!(
+            pem_str.contains("-----BEGIN DSA PRIVATE KEY-----"),
+            "{pem_str}"
+        );
+    }
+
+    #[test]
+    fn test_private_key_to_pem_password() {
+        let key = Dsa::generate(1024).unwrap();
+        let pem = key
+            .private_key_to_pem_passphrase(Cipher::aes_128_cbc(), b"foobar")
+            .unwrap();
+        let pem_str = from_utf8(&pem).unwrap();
+        assert!(
+            pem_str.contains("-----BEGIN DSA PRIVATE KEY-----"),
+            "{pem_str}"
+        );
+        assert!(pem_str.contains("ENCRYPTED"), "{pem_str}");
+        assert!(pem_str.contains("AES-128-CBC"), "{pem_str}");
+    }
+
+    #[test]
+    fn test_private_key_to_der() {
+        let key = Dsa::generate(1024).unwrap();
+        key.private_key_to_der().unwrap();
+    }
+
+    #[test]
+    fn test_public_key_from_pem() {
+        Dsa::public_key_from_pem(include_bytes!("../test/dsa.pub.pem")).unwrap();
+    }
+
+    #[test]
+    fn test_public_key_from_der() {
+        Dsa::public_key_from_der(include_bytes!("../test/dsa.pub.der")).unwrap();
+    }
+
+    #[test]
+    fn test_public_key_to_pem() {
+        let key = Dsa::public_key_from_der(include_bytes!("../test/dsa.pub.der")).unwrap();
+        let pem = key.public_key_to_pem().unwrap();
+        assert_eq!(
+            from_utf8(&pem).unwrap(),
+            include_str!("../test/dsa.pub.pem").replace("\r\n", "\n")
+        );
+    }
+
+    #[test]
+    fn test_public_key_to_der() {
+        let key = Dsa::public_key_from_pem(include_bytes!("../test/dsa.pub.pem")).unwrap();
+        let der = key.public_key_to_der().unwrap();
+        assert_eq!(der, include_bytes!("../test/dsa.pub.der"));
     }
 }

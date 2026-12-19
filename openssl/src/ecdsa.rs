@@ -1,18 +1,21 @@
 //! Low level Elliptic Curve Digital Signature Algorithm (ECDSA) functions.
 
+use crate::bn::{BigNum, BigNumRef};
+use crate::cvt_p;
+use crate::ec::EcKeyRef;
+use crate::error::ErrorStack;
+use crate::hash::MessageDigest;
+use crate::pkey::PKey;
+use crate::pkey::{HasPrivate, HasPublic};
+use crate::sign::{Signer, Verifier};
+use crate::util::ForeignTypeRefExt;
 use foreign_types::{ForeignType, ForeignTypeRef};
-use libc::c_int;
+use openssl_macros::corresponds;
 use std::fmt;
 use std::mem;
 use std::ptr;
 
-use crate::bn::{BigNum, BigNumRef};
-use crate::ec::EcKeyRef;
-use crate::error::ErrorStack;
-use crate::pkey::{HasPrivate, HasPublic};
-use crate::util::ForeignTypeRefExt;
-use crate::{cvt_n, cvt_p, LenType};
-use openssl_macros::corresponds;
+const ECDSA_MD: fn() -> MessageDigest = MessageDigest::sha512;
 
 foreign_type_and_impl_send_sync! {
     type CType = ffi::ECDSA_SIG;
@@ -26,20 +29,15 @@ foreign_type_and_impl_send_sync! {
 
 impl EcdsaSig {
     /// Computes a digital signature of the hash value `data` using the private EC key eckey.
-    #[corresponds(ECDSA_do_sign)]
     pub fn sign<T>(data: &[u8], eckey: &EcKeyRef<T>) -> Result<EcdsaSig, ErrorStack>
     where
         T: HasPrivate,
     {
-        unsafe {
-            assert!(data.len() <= c_int::MAX as usize);
-            let sig = cvt_p(ffi::ECDSA_do_sign(
-                data.as_ptr(),
-                data.len() as LenType,
-                eckey.as_ptr(),
-            ))?;
-            Ok(EcdsaSig::from_ptr(sig))
-        }
+        let pkey: PKey<T> = eckey.into();
+        let mut signer = Signer::new(ECDSA_MD(), &pkey)?;
+        signer.update(data)?;
+        let sig = signer.sign_to_vec()?;
+        EcdsaSig::from_der(&sig)
     }
 
     /// Returns a new `EcdsaSig` by setting the `r` and `s` values associated with an ECDSA signature.
@@ -80,21 +78,15 @@ impl EcdsaSigRef {
     }
 
     /// Verifies if the signature is a valid ECDSA signature using the given public key.
-    #[corresponds(ECDSA_do_verify)]
     pub fn verify<T>(&self, data: &[u8], eckey: &EcKeyRef<T>) -> Result<bool, ErrorStack>
     where
         T: HasPublic,
     {
-        unsafe {
-            assert!(data.len() <= c_int::MAX as usize);
-            cvt_n(ffi::ECDSA_do_verify(
-                data.as_ptr(),
-                data.len() as LenType,
-                self.as_ptr(),
-                eckey.as_ptr(),
-            ))
-            .map(|x| x == 1)
-        }
+        let pkey: PKey<T> = eckey.into();
+        let mut verifier = Verifier::new(ECDSA_MD(), &pkey)?;
+        verifier.update(data)?;
+        let sig = self.to_der()?;
+        verifier.verify(&sig)
     }
 
     /// Returns internal component: `r` of an `EcdsaSig`. (See X9.62 or FIPS 186-2)
@@ -138,7 +130,7 @@ mod test {
     use crate::pkey::{Private, Public};
 
     fn get_public_key(group: &EcGroup, x: &EcKey<Private>) -> Result<EcKey<Public>, ErrorStack> {
-        EcKey::from_public_key(group, x.public_key())
+        EcKey::from_public_key(group, &x.public_key())
     }
 
     #[test]
