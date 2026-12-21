@@ -312,14 +312,17 @@ impl CipherCtxRef {
         false
     }
 
-    #[cfg(not(any(boringssl, awslc)))]
     fn is_aead(&self) -> bool {
         unsafe {
             let cipher = EVP_CIPHER_CTX_get0_cipher(self.as_ptr());
             if cipher.is_null() {
                 return false;
             }
+            #[cfg(not(any(boringssl, awslc)))]
             let flagged = ffi::EVP_CIPHER_flags(cipher) & ffi::EVP_CIPH_FLAG_AEAD_CIPHER != 0;
+            #[cfg(any(boringssl, awslc))]
+            let flagged =
+                ffi::EVP_CIPHER_flags(cipher) & (ffi::EVP_CIPH_FLAG_AEAD_CIPHER as u32) != 0;
             // LibreSSL omits the AEAD flag on its built-in AES-CCM ciphers.
             #[cfg(libressl)]
             if !flagged {
@@ -328,19 +331,6 @@ impl CipherCtxRef {
                     || cipher == ffi::EVP_aes_256_ccm();
             }
             flagged
-        }
-    }
-
-    #[cfg(any(boringssl, awslc))]
-    fn is_aead(&self) -> bool {
-        unsafe {
-            let cipher = EVP_CIPHER_CTX_get0_cipher(self.as_ptr());
-            if cipher.is_null() {
-                return false;
-            }
-            // Local u32 constant matches EVP_CIPHER_flags' return type.
-            const EVP_CIPH_FLAG_AEAD_CIPHER: u32 = 0x800;
-            (ffi::EVP_CIPHER_flags(cipher) as u32) & EVP_CIPH_FLAG_AEAD_CIPHER != 0
         }
     }
 
