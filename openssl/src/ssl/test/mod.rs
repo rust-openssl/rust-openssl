@@ -1922,3 +1922,172 @@ fn cipher_id() {
     let cipher_id = cipher.protocol_id();
     assert_eq!(cipher_id, [0x13, 0x02]);
 }
+
+/// One direction of an in-memory datagram link: each write is one datagram and each read returns
+/// one, so a test can drop datagrams the way an unreliable network does.
+#[derive(Clone, Debug, Default)]
+struct DatagramPipe(std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>>);
+
+impl DatagramPipe {
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    fn drop_all(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+/// A nonblocking datagram stream over two pipes: reads would block when nothing has arrived.
+#[derive(Debug)]
+struct DatagramStream {
+    incoming: DatagramPipe,
+    outgoing: DatagramPipe,
+}
+
+impl Read for DatagramStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.incoming.0.lock().unwrap().pop_front() {
+            Some(datagram) => {
+                let n = datagram.len().min(buf.len());
+                buf[..n].copy_from_slice(&datagram[..n]);
+                Ok(n)
+            }
+            None => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+}
+
+impl Write for DatagramStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.outgoing.0.lock().unwrap().push_back(buf.to_vec());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn dtls_retransmits_a_lost_flight() {
+    let to_server = DatagramPipe::default();
+    let to_client = DatagramPipe::default();
+
+    let mut server_ctx = SslContext::builder(SslMethod::dtls()).unwrap();
+    server_ctx
+        .set_certificate_file(Path::new("test/cert.pem"), SslFiletype::PEM)
+        .unwrap();
+    server_ctx
+        .set_private_key_file(Path::new("test/key.pem"), SslFiletype::PEM)
+        .unwrap();
+    let mut server_ssl = Ssl::new(&server_ctx.build()).unwrap();
+    server_ssl.set_mtu(1500).unwrap();
+
+    let client_ctx = SslContext::builder(SslMethod::dtls()).unwrap();
+    let mut client_ssl = Ssl::new(&client_ctx.build()).unwrap();
+    client_ssl.set_mtu(1500).unwrap();
+    assert_eq!(
+        client_ssl.dtls_timeout(),
+        None,
+        "no timer before the handshake starts"
+    );
+
+    let client_stream = DatagramStream {
+        incoming: to_client.clone(),
+        outgoing: to_server.clone(),
+    };
+    let mut client = match client_ssl.connect(client_stream) {
+        Err(HandshakeError::WouldBlock(mid)) => mid,
+        Err(e) => panic!("client connect failed: {e}"),
+        Ok(_) => panic!("handshake can't finish before the server answers"),
+    };
+
+    // The client's first flight went out, and its retransmission timer is running.
+    assert!(to_server.len() > 0);
+    let timeout = client.ssl().dtls_timeout().expect("timer running");
+    assert!(timeout > Duration::ZERO);
+    assert!(
+        !client.dtls_handle_timeout().unwrap(),
+        "nothing to retransmit before the timer expires"
+    );
+
+    // The flight is lost. Once the timer expires, it is sent again.
+    to_server.drop_all();
+    thread::sleep(timeout + Duration::from_millis(100));
+    assert!(client.dtls_handle_timeout().unwrap());
+    assert!(to_server.len() > 0, "the flight was retransmitted");
+
+    // The handshake now completes over the lossless remainder of the link.
+    let server_stream = DatagramStream {
+        incoming: to_server.clone(),
+        outgoing: to_client.clone(),
+    };
+    let mut server = match server_ssl.accept(server_stream) {
+        Err(HandshakeError::WouldBlock(mid)) => Some(mid),
+        Err(e) => panic!("server accept failed: {e}"),
+        Ok(_) => panic!("handshake can't finish before the client answers"),
+    };
+    let mut client_mid = Some(client);
+    let (mut client_done, mut server_done) = (None, None);
+    for _ in 0..20 {
+        if let Some(mid) = client_mid.take() {
+            match mid.handshake() {
+                Ok(stream) => client_done = Some(stream),
+                Err(HandshakeError::WouldBlock(mid)) => client_mid = Some(mid),
+                Err(e) => panic!("client handshake failed: {e}"),
+            }
+        }
+        if let Some(mid) = server.take() {
+            match mid.handshake() {
+                Ok(stream) => server_done = Some(stream),
+                Err(HandshakeError::WouldBlock(mid)) => server = Some(mid),
+                Err(e) => panic!("server handshake failed: {e}"),
+            }
+        }
+        if client_done.is_some() && server_done.is_some() {
+            break;
+        }
+    }
+    assert!(client_done.is_some(), "the client finished the handshake");
+    assert!(server_done.is_some(), "the server finished the handshake");
+}
+
+// BoringSSL and AWS-LC retransmit only from DTLSv1_handle_timeout, not when the handshake is
+// driven again.
+#[test]
+#[cfg(not(any(boringssl, awslc)))]
+fn dtls_driving_the_handshake_retransmits_an_expired_flight() {
+    let to_server = DatagramPipe::default();
+    let to_client = DatagramPipe::default();
+    let client_ctx = SslContext::builder(SslMethod::dtls()).unwrap();
+    let mut client_ssl = Ssl::new(&client_ctx.build()).unwrap();
+    client_ssl.set_mtu(1500).unwrap();
+    let client = match client_ssl.connect(DatagramStream {
+        incoming: to_client,
+        outgoing: to_server.clone(),
+    }) {
+        Err(HandshakeError::WouldBlock(mid)) => mid,
+        Err(e) => panic!("client connect failed: {e}"),
+        Ok(_) => panic!("handshake can't finish before the server answers"),
+    };
+    let timeout = client.ssl().dtls_timeout().expect("timer running");
+    to_server.drop_all();
+
+    // Before the timer expires, driving the handshake sends nothing.
+    let client = match client.handshake() {
+        Err(HandshakeError::WouldBlock(mid)) => mid,
+        Err(e) => panic!("client handshake failed: {e}"),
+        Ok(_) => panic!("handshake can't finish before the server answers"),
+    };
+    assert_eq!(to_server.len(), 0);
+
+    // After it expires, driving the handshake again retransmits the flight.
+    thread::sleep(timeout + Duration::from_millis(100));
+    match client.handshake() {
+        Err(HandshakeError::WouldBlock(_)) => {}
+        Err(e) => panic!("client handshake failed: {e}"),
+        Ok(_) => panic!("handshake can't finish before the server answers"),
+    }
+    assert!(to_server.len() > 0, "the flight was retransmitted");
+}
