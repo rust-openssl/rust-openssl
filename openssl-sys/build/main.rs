@@ -291,6 +291,9 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=crypt32");
         println!("cargo:rustc-link-lib=dylib=ws2_32");
         println!("cargo:rustc-link-lib=dylib=advapi32");
+        // OpenSSL 4.1+ calls BCryptGenRandom on MinGW too, and only MSVC
+        // picks bcrypt up from a `#pragma comment(lib, ...)`.
+        println!("cargo:rustc-link-lib=dylib=bcrypt");
     }
 }
 
