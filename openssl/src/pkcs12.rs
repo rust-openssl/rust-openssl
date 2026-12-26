@@ -70,6 +70,41 @@ impl Pkcs12Ref {
             Ok(ParsedPkcs12_2 { pkey, cert, ca })
         }
     }
+
+    /// Verifies the archive's MAC using the provided password.
+    ///
+    /// Returns `Ok(true)` if the MAC is valid, `Ok(false)` if the password is wrong or the archive was modified, and
+    /// `Err` if an error occurred. On OpenSSL and LibreSSL, an archive without a MAC is an error.
+    ///
+    /// PKCS#12 distinguishes between an empty password (`Some("")`) and no password (`None`). `parse2("")` accepts
+    /// archives made with either.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pass` contains a NUL byte.
+    #[corresponds(PKCS12_verify_mac)]
+    pub fn verify_mac(&self, pass: Option<&str>) -> Result<bool, ErrorStack> {
+        let pass = pass.map(|pass| CString::new(pass).unwrap());
+        let (pass_ptr, pass_len) = match &pass {
+            // A length of -1 means that the password is NUL-terminated.
+            Some(pass) => (pass.as_ptr(), -1),
+            None => (ptr::null(), 0),
+        };
+
+        unsafe {
+            let r = ffi::PKCS12_verify_mac(self.as_ptr(), pass_ptr, pass_len);
+            if r == 1 {
+                Ok(true)
+            } else {
+                let errors = ErrorStack::get();
+                if errors.errors().is_empty() {
+                    Ok(false)
+                } else {
+                    Err(errors)
+                }
+            }
+        }
+    }
 }
 
 impl Pkcs12 {
@@ -340,6 +375,20 @@ mod test {
         if let Some(stack) = parsed.ca {
             assert_eq!(stack.len(), 0);
         }
+    }
+
+    #[test]
+    fn verify_mac() {
+        #[cfg(ossl300)]
+        let _provider = crate::provider::Provider::try_load(None, "legacy", true).unwrap();
+
+        let der = include_bytes!("../test/identity.p12");
+        let pkcs12 = Pkcs12::from_der(der).unwrap();
+
+        assert!(pkcs12.verify_mac(Some("mypass")).unwrap());
+        assert!(!pkcs12.verify_mac(Some("wrong")).unwrap());
+        assert!(!pkcs12.verify_mac(Some("")).unwrap());
+        assert!(!pkcs12.verify_mac(None).unwrap());
     }
 
     #[test]
