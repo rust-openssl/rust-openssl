@@ -23,6 +23,8 @@ extern "C" {
         ca: *mut *mut stack_st_X509,
     ) -> c_int;
 
+    pub fn PKCS12_verify_mac(p12: *mut PKCS12, pass: *const c_char, passlen: c_int) -> c_int;
+
     pub fn PKCS12_set_mac(
         p12: *mut PKCS12,
         pass: *const c_char,
