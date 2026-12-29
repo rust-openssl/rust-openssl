@@ -5,6 +5,7 @@
 ### Fixed
 
 * Fixed an out-of-bounds write in `Signer::sign`, `Signer::sign_oneshot`, `MdCtxRef::digest_sign_final`, and `MdCtxRef::digest_sign` when the output buffer is shorter than the MAC, with HMAC, CMAC, and Poly1305 keys on OpenSSL 1.1.1 and LibreSSL. An error is now returned instead.
+* Fixed a panic when the data of an OpenSSL error is not valid UTF-8, for example in `Pkcs7::from_smime` with a malformed `Content-Type`.
 
 ## [v0.10.83] - 2026-12-18
 

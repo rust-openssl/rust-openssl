@@ -576,6 +576,14 @@ mod tests {
 
     #[test]
     #[cfg(not(awslc))]
+    fn from_smime_non_utf8_content_type() {
+        let result = Pkcs7::from_smime(b"Content-Type: text/\xff\r\n\r\n\r\n");
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    #[cfg(not(awslc))]
     fn signed_data_certificates() {
         let cert = include_bytes!("../test/cert.pem");
         let cert = X509::from_pem(cert).unwrap();
