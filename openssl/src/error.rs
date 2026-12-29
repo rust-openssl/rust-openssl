@@ -130,11 +130,12 @@ impl Error {
                     // in the error stack, so we'll need to copy it off if it's dynamic
                     let data = if flags & ffi::ERR_TXT_STRING != 0 {
                         let bytes = CStr::from_ptr(data as *const _).to_bytes();
-                        let data = str::from_utf8(bytes).unwrap();
+                        // The data can contain untrusted input, so it may not be valid UTF-8
+                        let data = String::from_utf8_lossy(bytes);
                         let data = if flags & ffi::ERR_TXT_MALLOCED != 0 {
-                            Cow::Owned(data.to_string())
+                            Cow::Owned(data.into_owned())
                         } else {
-                            Cow::Borrowed(data)
+                            data
                         };
                         Some(data)
                     } else {
