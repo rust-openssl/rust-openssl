@@ -11,6 +11,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -248,6 +249,150 @@ fn ssl_verify_callback() {
 
     client.connect();
     assert!(CALLED_BACK.load(Ordering::SeqCst));
+}
+
+#[test]
+fn cert_verify_callback_trusted() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    let server = Server::builder().build();
+
+    let mut client = server.client();
+    client.ctx().set_ca_file("test/root-ca.pem").unwrap();
+    client.ctx().set_verify(SslVerifyMode::PEER);
+    client.ctx().set_cert_verify_callback(|x509| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        assert!(x509.chain().is_none());
+        assert!(x509.verify_cert().unwrap());
+        assert_eq!(x509.error(), X509VerifyResult::OK);
+        assert_eq!(x509.chain().unwrap().len(), 2);
+        true
+    });
+
+    let stream = client.connect();
+    assert_eq!(stream.ssl().verify_result(), X509VerifyResult::OK);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cert_verify_callback_untrusted() {
+    let mut server = Server::builder();
+    server.should_error();
+    let server = server.build();
+
+    let mut client = server.client();
+    client.ctx().set_verify(SslVerifyMode::PEER);
+    client.ctx().set_cert_verify_callback(|x509| {
+        let ok = x509.verify_cert().unwrap();
+        assert!(!ok);
+        ok
+    });
+
+    let result = client.connect_err();
+    assert_ne!(result, X509VerifyResult::OK);
+    assert_ne!(result, X509VerifyResult::APPLICATION_VERIFICATION);
+}
+
+#[test]
+fn cert_verify_callback_reject() {
+    let mut server = Server::builder();
+    server.should_error();
+    let server = server.build();
+
+    let mut client = server.client();
+    client.ctx().set_ca_file("test/root-ca.pem").unwrap();
+    client.ctx().set_verify(SslVerifyMode::PEER);
+    client.ctx().set_cert_verify_callback(|x509| {
+        assert!(x509.verify_cert().unwrap());
+        false
+    });
+
+    assert_eq!(
+        client.connect_err(),
+        X509VerifyResult::APPLICATION_VERIFICATION
+    );
+}
+
+#[test]
+fn cert_verify_callback_reject_without_verification() {
+    let server = Server::builder().build();
+
+    let mut client = server.client();
+    client.ctx().set_verify(SslVerifyMode::NONE);
+    client.ctx().set_cert_verify_callback(|_| false);
+
+    let stream = client.connect();
+    assert_ne!(stream.ssl().verify_result(), X509VerifyResult::OK);
+}
+
+#[test]
+#[cfg(any(ossl110, boringssl, libressl, awslc))]
+fn cert_verify_callback_replace_verification() {
+    let server = Server::builder().build();
+
+    let mut client = server.client();
+    let expected = "0b8fe8f15bdc0ef5d32acbd9a872b80bcbde8fe6";
+    client.ctx().set_verify(SslVerifyMode::PEER);
+    client.ctx().set_cert_verify_callback(move |x509| {
+        let digest = x509.cert().unwrap().digest(MessageDigest::sha1()).unwrap();
+        let ok = hex::encode(digest) == expected;
+        if ok {
+            x509.set_error(X509VerifyResult::OK);
+        }
+        ok
+    });
+
+    let stream = client.connect();
+    assert_eq!(stream.ssl().verify_result(), X509VerifyResult::OK);
+}
+
+#[test]
+fn cert_verify_callback_checks_host() {
+    for (host, valid) in [("foobar.com", true), ("bogus.com", false)] {
+        let mut server = Server::builder();
+        if !valid {
+            server.should_error();
+        }
+        let server = server.build();
+
+        let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
+        connector.set_ca_file("test/root-ca.pem").unwrap();
+        connector.set_cert_verify_callback(move |x509| {
+            assert_eq!(x509.verify_cert().unwrap(), valid);
+            valid
+        });
+
+        match connector.build().connect(host, server.connect_tcp()) {
+            Ok(mut s) if valid => s.read_exact(&mut [0]).unwrap(),
+            Err(HandshakeError::Failure(_)) if !valid => {}
+            r => panic!("unexpected result for {host}: {r:?}"),
+        }
+    }
+}
+
+#[test]
+fn cert_verify_callback_with_swapped_ctx() {
+    let server = Server::builder().build();
+
+    let mut client = server.client();
+    client.ctx().set_verify(SslVerifyMode::PEER);
+    client.ctx().set_cert_verify_callback(|_| false);
+    let mut client = client.build().builder();
+
+    // The library uses the callback of the current context.
+    let accepted = Arc::new(AtomicBool::new(false));
+    let mut other_ctx = SslContextBuilder::new(SslMethod::tls()).unwrap();
+    other_ctx.set_cert_verify_callback({
+        let accepted = accepted.clone();
+        move |_| {
+            accepted.store(true, Ordering::SeqCst);
+            true
+        }
+    });
+    client.ssl().set_ssl_context(&other_ctx.build()).unwrap();
+
+    client.connect();
+    assert!(accepted.load(Ordering::SeqCst));
 }
 
 #[test]

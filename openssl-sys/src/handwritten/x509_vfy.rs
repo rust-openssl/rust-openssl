@@ -79,6 +79,8 @@ extern "C" {
 const_ptr_api! {
     extern "C" {
         pub fn X509_STORE_CTX_get0_chain(ctx: #[const_ptr_if(ossl300)] X509_STORE_CTX) -> *mut stack_st_X509;
+        #[cfg(any(ossl110, libressl))]
+        pub fn X509_STORE_CTX_get0_cert(ctx: #[const_ptr_if(ossl300)] X509_STORE_CTX) -> *mut X509;
     }
 }
 

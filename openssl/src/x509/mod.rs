@@ -172,8 +172,11 @@ impl X509StoreContextRef {
     /// Returns `true` if verification succeeds. The `error` method will return the specific
     /// validation error if the certificate was not valid.
     ///
-    /// This will only work inside of a call to `init`. Otherwise it returns `Ok(false)` or an
+    /// This will only work inside of a call to `init` or of a callback set with
+    /// [`SslContextBuilder::set_cert_verify_callback`]. Otherwise it returns `Ok(false)` or an
     /// error, depending on the library.
+    ///
+    /// [`SslContextBuilder::set_cert_verify_callback`]: crate::ssl::SslContextBuilder::set_cert_verify_callback
     #[corresponds(X509_verify_cert)]
     pub fn verify_cert(&mut self) -> Result<bool, ErrorStack> {
         unsafe { cvt_n(ffi::X509_verify_cert(self.as_ptr())).map(|n| n != 0) }
@@ -184,6 +187,18 @@ impl X509StoreContextRef {
     pub fn set_error(&mut self, result: X509VerifyResult) {
         unsafe {
             ffi::X509_STORE_CTX_set_error(self.as_ptr(), result.as_raw());
+        }
+    }
+
+    /// Returns a reference to the certificate which is verified.
+    ///
+    /// Requires OpenSSL 1.1.0 or newer.
+    #[corresponds(X509_STORE_CTX_get0_cert)]
+    #[cfg(any(ossl110, boringssl, libressl, awslc))]
+    pub fn cert(&self) -> Option<&X509Ref> {
+        unsafe {
+            let ptr = ffi::X509_STORE_CTX_get0_cert(self.as_ptr());
+            X509Ref::from_const_ptr_opt(ptr)
         }
     }
 

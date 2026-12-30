@@ -28,7 +28,7 @@ use crate::util;
 use crate::util::ForeignTypeRefExt;
 #[cfg(ossl111)]
 use crate::x509::X509Ref;
-use crate::x509::{X509StoreContext, X509StoreContextRef};
+use crate::x509::{X509StoreContext, X509StoreContextRef, X509VerifyResult};
 
 pub extern "C" fn raw_verify<F>(preverify_ok: c_int, x509_ctx: *mut ffi::X509_STORE_CTX) -> c_int
 where
@@ -58,6 +58,25 @@ where
             .expect("BUG: verify callback missing") as *const F;
 
         (*verify)(preverify_ok != 0, ctx) as c_int
+    }
+}
+
+pub extern "C" fn raw_cert_verify<F>(x509_ctx: *mut ffi::X509_STORE_CTX, arg: *mut c_void) -> c_int
+where
+    F: Fn(&mut X509StoreContextRef) -> bool + 'static + Sync + Send,
+{
+    unsafe {
+        let ctx = X509StoreContextRef::from_ptr_mut(x509_ctx);
+        let callback = &*(arg as *const F);
+
+        let ok = callback(ctx);
+        // The library copies the error of the context to the verify result of the connection, so
+        // make sure that a rejected certificate can't be reported as valid there.
+        if !ok && ctx.error() == X509VerifyResult::OK {
+            ctx.set_error(X509VerifyResult::APPLICATION_VERIFICATION);
+        }
+
+        ok as c_int
     }
 }
 
