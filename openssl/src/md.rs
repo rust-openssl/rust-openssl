@@ -11,7 +11,7 @@ use cfg_if::cfg_if;
 use foreign_types::{ForeignTypeRef, Opaque};
 use openssl_macros::corresponds;
 #[cfg(ossl300)]
-use std::ffi::CString;
+use std::ffi::{c_void, CStr, CString};
 #[cfg(ossl300)]
 use std::ptr;
 
@@ -114,6 +114,44 @@ impl Md {
 
             Ok(Md::from_ptr(ptr))
         }
+    }
+
+    /// Returns the primary name of each digest implementation from the providers
+    /// active in the given library context. If `ctx` is `None`, the default library
+    /// context is used.
+    ///
+    /// The order is unspecified, and the same name can appear more than once.
+    /// Pass the names to [`Md::fetch`] with the same library context. Names with
+    /// invalid UTF-8 are converted lossily and may fail to fetch.
+    ///
+    /// Requires OpenSSL 3.0.0 or newer.
+    ///
+    /// ```
+    /// use openssl::md::Md;
+    ///
+    /// assert!(!Md::provided_names(None).is_empty());
+    /// ```
+    #[corresponds(EVP_MD_do_all_provided)]
+    #[cfg(ossl300)]
+    pub fn provided_names(ctx: Option<&LibCtxRef>) -> Vec<String> {
+        unsafe extern "C" fn collect_name(md: *mut ffi::EVP_MD, arg: *mut c_void) {
+            let name = ffi::EVP_MD_get0_name(md);
+            if !name.is_null() {
+                let names = &mut *arg.cast::<Vec<String>>();
+                names.push(CStr::from_ptr(name).to_string_lossy().into_owned());
+            }
+        }
+
+        ffi::init();
+        let mut names = Vec::new();
+        unsafe {
+            ffi::EVP_MD_do_all_provided(
+                ctx.map_or(ptr::null_mut(), ForeignTypeRef::as_ptr),
+                Some(collect_name),
+                (&mut names as *mut Vec<String>).cast(),
+            );
+        }
+        names
     }
 
     #[inline]
@@ -243,5 +281,21 @@ mod test {
     #[cfg(ossl300)]
     fn test_md_fetch_properties() {
         assert!(Md::fetch(None, "SHA-256", Some("provider=gibberish")).is_err());
+    }
+
+    #[test]
+    #[cfg(ossl300)]
+    fn test_md_provided_names() {
+        use crate::lib_ctx::LibCtx;
+        use crate::nid::Nid;
+
+        let lib_ctx = LibCtx::new().unwrap();
+        let mut found_sha256 = false;
+        for name in Md::provided_names(Some(&lib_ctx)) {
+            assert!(!name.is_empty());
+            let md = Md::fetch(Some(&lib_ctx), &name, None).unwrap();
+            found_sha256 |= md.type_() == Nid::SHA256;
+        }
+        assert!(found_sha256);
     }
 }

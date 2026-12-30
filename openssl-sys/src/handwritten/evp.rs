@@ -107,6 +107,15 @@ extern "C" {
     ) -> *mut EVP_MD;
 
     #[cfg(ossl300)]
+    pub fn EVP_MD_do_all_provided(
+        ctx: *mut OSSL_LIB_CTX,
+        callback: Option<unsafe extern "C" fn(md: *mut EVP_MD, arg: *mut c_void)>,
+        arg: *mut c_void,
+    );
+    #[cfg(ossl300)]
+    pub fn EVP_MD_get0_name(md: *const EVP_MD) -> *const c_char;
+
+    #[cfg(ossl300)]
     pub fn EVP_MD_free(md: *mut EVP_MD);
 
     pub fn EVP_BytesToKey(
