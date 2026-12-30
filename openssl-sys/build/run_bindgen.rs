@@ -1,7 +1,7 @@
 #[cfg(feature = "bindgen")]
 use bindgen::callbacks::{ItemInfo, MacroParsingBehavior, ParseCallbacks};
 #[cfg(feature = "bindgen")]
-use bindgen::{MacroTypeVariation, RustTarget};
+use bindgen::{Formatter, MacroTypeVariation, RustTarget};
 use std::io::Write;
 use std::path::PathBuf;
 #[cfg(not(feature = "bindgen"))]
@@ -133,6 +133,7 @@ pub fn run(include_dirs: &[PathBuf]) {
     let mut builder = bindgen::builder()
         .parse_callbacks(Box::new(OpensslCallbacks))
         .rust_target(RustTarget::stable(70, 0).unwrap())
+        .formatter(Formatter::None)
         .ctypes_prefix("::libc")
         .raw_line("use libc::*;")
         .raw_line("#[cfg(windows)] use std::os::windows::raw::HANDLE;")
@@ -187,6 +188,7 @@ pub fn run_boringssl(include_dirs: &[PathBuf]) {
 
     let mut builder = bindgen::builder()
         .rust_target(RustTarget::stable(70, 0).unwrap())
+        .formatter(Formatter::None)
         .ctypes_prefix("::libc")
         .raw_line("use libc::*;")
         .derive_default(false)
@@ -314,6 +316,7 @@ pub fn run_awslc(include_dirs: &[PathBuf], symbol_prefix: Option<String>) {
 
     let mut builder = bindgen::builder()
         .rust_target(RustTarget::stable(70, 0).unwrap())
+        .formatter(Formatter::None)
         .ctypes_prefix("::libc")
         .raw_line("use libc::*;")
         .derive_default(false)

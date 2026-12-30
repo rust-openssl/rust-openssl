@@ -67,6 +67,7 @@
 //! * `OPENSSL_LIBS` - If set, a `:`-separated list of library names to link to (e.g. `ssl:crypto`). This can be used
 //!   if nonstandard library names were used for whatever reason.
 //! * `OPENSSL_NO_VENDOR` - If set, always find OpenSSL in the system, even if the `vendored` feature is enabled.
+//! * `OPENSSL_NO_BINDGEN` - If set, use the handwritten bindings, even if the `bindgen` feature is enabled.
 //!
 //! If the `vendored` Cargo feature is enabled, the following environment variable can also be used to further configure
 //! the OpenSSL build.
@@ -76,6 +77,18 @@
 //!
 //! Additionally, these variables can be prefixed with the upper-cased target architecture (e.g.
 //!     `X86_64_UNKNOWN_LINUX_GNU_OPENSSL_DIR`), which can be useful when cross compiling.
+//!
+//! # Bindings
+//!
+//! By default, the build script of the `openssl-sys` crate generates the bindings from the OpenSSL headers with
+//! `bindgen`. This requires libclang. See the [`bindgen` documentation] for how to install it.
+//!
+//! `openssl-sys` also has handwritten bindings, which do not need libclang. Nothing checks them against the headers of
+//! the OpenSSL installation in use, so a difference between the two can cause memory errors. They are used if the
+//! `bindgen` Cargo feature is disabled, or if the `OPENSSL_NO_BINDGEN` environment variable is set. The variable also
+//! works if another crate in the dependency graph enables the feature.
+//!
+//! [`bindgen` documentation]: https://rust-lang.github.io/rust-bindgen/requirements.html
 //!
 //! # Feature Detection
 //!

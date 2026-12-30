@@ -88,7 +88,7 @@ pub use aws_lc::*;
 mod openssl {
     use std::ffi::{c_char, c_int, c_void};
 
-    #[cfg(feature = "bindgen")]
+    #[cfg(openssl_bindgen)]
     include!(concat!(env!("OUT_DIR"), "/bindgen.rs"));
 
     pub use self::aes::*;
@@ -105,7 +105,7 @@ mod openssl {
     pub use self::ec::*;
     pub use self::err::*;
     pub use self::evp::*;
-    #[cfg(not(feature = "bindgen"))]
+    #[cfg(not(openssl_bindgen))]
     pub use self::handwritten::*;
     pub use self::obj_mac::*;
     pub use self::ocsp::*;
@@ -139,7 +139,7 @@ mod openssl {
     mod ec;
     mod err;
     mod evp;
-    #[cfg(not(feature = "bindgen"))]
+    #[cfg(not(openssl_bindgen))]
     mod handwritten;
     mod obj_mac;
     mod ocsp;
