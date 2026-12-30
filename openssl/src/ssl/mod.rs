@@ -849,11 +849,32 @@ impl SslContextBuilder {
     }
 
     /// Configures the certificate verification method for new connections and
-    /// registers a verification callback.
+    /// registers a callback that can ignore individual verification errors.
     ///
-    /// The callback is passed a boolean indicating if OpenSSL's internal verification succeeded as
-    /// well as a reference to the `X509StoreContext` which can be used to examine the certificate
-    /// chain. It should return a boolean indicating if verification succeeded.
+    /// The callback is not called once with the result of the verification. OpenSSL calls it many
+    /// times while it verifies a certificate chain, and it is passed a boolean and a reference to
+    /// the `X509StoreContext`:
+    ///
+    /// * `false` means that a check has failed. [`X509StoreContextRef::error`] returns the reason,
+    ///   and [`X509StoreContextRef::error_depth`] the position in the chain. If the callback
+    ///   returns `true`, this error is ignored and the verification continues.
+    /// * `true` means that the checks of one certificate in the chain have passed. Other checks can
+    ///   still fail afterwards.
+    ///
+    /// If the callback returns `false`, the verification stops and fails. How often the callback is
+    /// called and in which order depends on the library and its version.
+    ///
+    /// # Warning
+    ///
+    /// The callback should return its first argument, unless there is a reason to ignore exactly
+    /// this error. A callback that returns `true` without looking at the first argument accepts
+    /// every certificate, including expired certificates, certificates of an untrusted issuer, and
+    /// certificates for a different host.
+    ///
+    /// Use [`set_cert_verify_callback`] to check something in addition to OpenSSL's verification,
+    /// to inspect the verified chain, or to replace the verification.
+    ///
+    /// [`set_cert_verify_callback`]: SslContextBuilder::set_cert_verify_callback
     #[corresponds(SSL_CTX_set_verify)]
     pub fn set_verify_callback<F>(&mut self, mode: SslVerifyMode, verify: F)
     where
@@ -862,6 +883,55 @@ impl SslContextBuilder {
         unsafe {
             self.set_ex_data(SslContext::cached_ex_index::<F>(), verify);
             ffi::SSL_CTX_set_verify(self.as_ptr(), mode.bits() as c_int, Some(raw_verify::<F>));
+        }
+    }
+
+    /// Registers a callback that verifies the certificate chain of the peer in place of OpenSSL.
+    ///
+    /// The callback is called once for each certificate chain that the peer sends, and returns
+    /// whether the chain is accepted. It can call [`X509StoreContextRef::verify_cert`] to run the
+    /// verification that OpenSSL would have done, including the check of the host name if one is
+    /// configured. If the callback doesn't call it, nothing is verified except for what the
+    /// callback does itself.
+    ///
+    /// [`SslRef::verify_result`] returns the error of the `X509StoreContext`. A callback that accepts
+    /// a chain without a successful call of `verify_cert` should therefore set the error to
+    /// [`X509VerifyResult::OK`] with [`X509StoreContextRef::set_error`]. If the callback returns
+    /// `false` and there is no error, it is set to [`X509VerifyResult::APPLICATION_VERIFICATION`].
+    ///
+    /// The callback doesn't change the verification mode. With [`SslVerifyMode::NONE`], a client
+    /// continues with the handshake even if the callback returns `false`.
+    ///
+    /// # Examples
+    ///
+    /// Accept a server only if its certificate is valid and issued directly by a known CA
+    /// certificate:
+    ///
+    /// ```no_run
+    /// use openssl::ssl::{SslConnector, SslMethod};
+    /// use openssl::x509::X509;
+    ///
+    /// let ca = X509::from_pem(&std::fs::read("ca.pem").unwrap()).unwrap();
+    ///
+    /// let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    /// builder.set_cert_verify_callback(move |ctx| {
+    ///     ctx.verify_cert().unwrap_or(false)
+    ///         && ctx
+    ///             .chain()
+    ///             .and_then(|chain| chain.get(1))
+    ///             .is_some_and(|issuer| *issuer == *ca)
+    /// });
+    /// ```
+    #[corresponds(SSL_CTX_set_cert_verify_callback)]
+    pub fn set_cert_verify_callback<F>(&mut self, callback: F)
+    where
+        F: Fn(&mut X509StoreContextRef) -> bool + 'static + Sync + Send,
+    {
+        unsafe {
+            // OpenSSL takes the callback and its argument from the current context of the SSL, so
+            // the closure can't be looked up in the original context like in raw_verify.
+            let arg = self.set_ex_data_inner(SslContext::cached_ex_index::<F>(), callback);
+            ffi::SSL_CTX_set_cert_verify_callback(self.as_ptr(), Some(raw_cert_verify::<F>), arg);
         }
     }
 

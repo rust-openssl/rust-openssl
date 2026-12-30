@@ -2,7 +2,10 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 
-use crate::ssl::{Ssl, SslContext, SslContextBuilder, SslFiletype, SslMethod, SslRef, SslStream};
+use crate::ssl::{
+    HandshakeError, Ssl, SslContext, SslContextBuilder, SslFiletype, SslMethod, SslRef, SslStream,
+};
+use crate::x509::X509VerifyResult;
 
 pub struct Server {
     handle: Option<JoinHandle<()>>,
@@ -124,8 +127,8 @@ impl ClientBuilder {
         self.build().builder().connect()
     }
 
-    pub fn connect_err(self) {
-        self.build().builder().connect_err();
+    pub fn connect_err(self) -> X509VerifyResult {
+        self.build().builder().connect_err()
     }
 }
 
@@ -160,8 +163,11 @@ impl ClientSslBuilder {
         s
     }
 
-    pub fn connect_err(self) {
+    pub fn connect_err(self) -> X509VerifyResult {
         let socket = TcpStream::connect(self.addr).unwrap();
-        self.ssl.connect(socket).unwrap_err();
+        match self.ssl.connect(socket).unwrap_err() {
+            HandshakeError::Failure(s) => s.ssl().verify_result(),
+            e => panic!("unexpected error {e:?}"),
+        }
     }
 }
