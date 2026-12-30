@@ -132,6 +132,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(osslconf, values(\"OPENSSL_NO_OCB\", \"OPENSSL_NO_SM4\", \"OPENSSL_NO_SEED\", \"OPENSSL_NO_CHACHA\", \"OPENSSL_NO_CAST\", \"OPENSSL_NO_IDEA\", \"OPENSSL_NO_CAMELLIA\", \"OPENSSL_NO_RC4\", \"OPENSSL_NO_BF\", \"OPENSSL_NO_PSK\", \"OPENSSL_NO_DEPRECATED_3_0\", \"OPENSSL_NO_SCRYPT\", \"OPENSSL_NO_SM3\", \"OPENSSL_NO_RMD160\", \"OPENSSL_NO_EC2M\", \"OPENSSL_NO_OCSP\", \"OPENSSL_NO_CMS\", \"OPENSSL_NO_COMP\", \"OPENSSL_NO_SOCK\", \"OPENSSL_NO_STDIO\", \"OPENSSL_NO_EC\", \"OPENSSL_NO_SSL3_METHOD\", \"OPENSSL_NO_KRB5\", \"OPENSSL_NO_TLSEXT\", \"OPENSSL_NO_SRP\", \"OPENSSL_NO_SRTP\", \"OPENSSL_NO_RFC3779\", \"OPENSSL_NO_SHA\", \"OPENSSL_NO_NEXTPROTONEG\", \"OPENSSL_NO_ENGINE\", \"OPENSSL_NO_BUF_FREELISTS\", \"OPENSSL_NO_RC2\"))");
 
     println!("cargo:rustc-check-cfg=cfg(openssl)");
+    println!("cargo:rustc-check-cfg=cfg(openssl_bindgen)");
     println!("cargo:rustc-check-cfg=cfg(libressl)");
     println!("cargo:rustc-check-cfg=cfg(boringssl)");
     println!("cargo:rustc-check-cfg=cfg(awslc)");
@@ -299,8 +300,34 @@ fn postprocess(include_dirs: &[PathBuf]) -> Version {
 
     // Never run bindgen for BoringSSL or AWS-LC, if it was needed we already ran it.
     if !(version == Version::Boringssl || version == Version::AwsLc) {
+        // generate the bindings if the feature is present, unless
+        // OPENSSL_NO_BINDGEN exists and isn't `0`
         #[cfg(feature = "bindgen")]
-        run_bindgen::run(&include_dirs);
+        if env("OPENSSL_NO_BINDGEN").map_or(true, |s| s == "0") {
+            // Cargo only shows this if the build script fails
+            eprintln!(
+                "
+Generating the OpenSSL bindings with bindgen, which needs libclang.
+
+If this fails because libclang was not found, install it:
+
+    # On Debian and Ubuntu
+    sudo apt-get install libclang-dev
+    # On Arch Linux
+    sudo pacman -S clang
+    # On Fedora
+    sudo dnf install clang-devel
+    # On Alpine Linux
+    apk add clang-dev
+
+If that is not possible, set the environment variable `OPENSSL_NO_BINDGEN=1`
+to use the handwritten bindings. They are not checked against the headers of
+your OpenSSL installation.
+"
+            );
+            println!("cargo:rustc-cfg=openssl_bindgen");
+            run_bindgen::run(include_dirs);
+        }
     }
 
     version

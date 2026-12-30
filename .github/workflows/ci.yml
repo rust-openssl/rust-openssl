@@ -441,8 +441,8 @@ jobs:
                 features="--features vendored"
               fi
             fi
-            if [[ "${{ matrix.bindgen }}" == "true" ]]; then
-              features="$features --features bindgen"
+            if [[ "${{ matrix.bindgen }}" != "true" ]]; then
+              features="$features --no-default-features"
             fi
             cargo test --manifest-path=openssl/Cargo.toml --target ${{ matrix.target }} $features
         - name: Test openssl-errors
