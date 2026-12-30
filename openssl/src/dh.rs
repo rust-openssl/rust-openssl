@@ -152,6 +152,22 @@ impl Dh<Params> {
         ffi::d2i_DHparams
     }
 
+    /// Returns the 1024-bit MODP group with a 160-bit prime order subgroup of [`RFC 5114`].
+    ///
+    /// # Warning
+    ///
+    /// A prime of 1024 bits is too small to be used, see [`BigNum::get_rfc2409_prime_1024`].
+    ///
+    /// This group is not suitable for Diffie-Hellman in TLS, for example with
+    /// [`SslContextBuilder::set_tmp_dh`]. Its prime is not a safe prime: the group has many small
+    /// subgroups, and a public key of the peer has to be checked with the parameter `q`, which not
+    /// all protocols transmit. Use a group with a safe prime instead, such as the primes of
+    /// [`RFC 3526`].
+    ///
+    /// [`SslContextBuilder::set_tmp_dh`]: crate::ssl::SslContextBuilder::set_tmp_dh
+    /// [`RFC 5114`]: https://tools.ietf.org/html/rfc5114#section-2.1
+    /// [`RFC 3526`]: https://tools.ietf.org/html/rfc3526
+    ///
     /// Requires OpenSSL 1.1.0 or newer.
     #[corresponds(DH_get_1024_160)]
     #[cfg(ossl110)]
@@ -162,6 +178,20 @@ impl Dh<Params> {
         }
     }
 
+    /// Returns the 2048-bit MODP group with a 224-bit prime order subgroup of [`RFC 5114`].
+    ///
+    /// # Warning
+    ///
+    /// This group is not suitable for Diffie-Hellman in TLS, for example with
+    /// [`SslContextBuilder::set_tmp_dh`]. Its prime is not a safe prime: the group has many small
+    /// subgroups, and a public key of the peer has to be checked with the parameter `q`, which not
+    /// all protocols transmit. Use a group with a safe prime instead, such as the primes of
+    /// [`RFC 3526`].
+    ///
+    /// [`SslContextBuilder::set_tmp_dh`]: crate::ssl::SslContextBuilder::set_tmp_dh
+    /// [`RFC 5114`]: https://tools.ietf.org/html/rfc5114#section-2.2
+    /// [`RFC 3526`]: https://tools.ietf.org/html/rfc3526
+    ///
     /// Requires OpenSSL 1.1.0 or newer.
     #[corresponds(DH_get_2048_224)]
     #[cfg(ossl110)]
@@ -172,6 +202,20 @@ impl Dh<Params> {
         }
     }
 
+    /// Returns the 2048-bit MODP group with a 256-bit prime order subgroup of [`RFC 5114`].
+    ///
+    /// # Warning
+    ///
+    /// This group is not suitable for Diffie-Hellman in TLS, for example with
+    /// [`SslContextBuilder::set_tmp_dh`]. Its prime is not a safe prime: the group has many small
+    /// subgroups, and a public key of the peer has to be checked with the parameter `q`, which not
+    /// all protocols transmit. Use a group with a safe prime instead, such as the primes of
+    /// [`RFC 3526`].
+    ///
+    /// [`SslContextBuilder::set_tmp_dh`]: crate::ssl::SslContextBuilder::set_tmp_dh
+    /// [`RFC 5114`]: https://tools.ietf.org/html/rfc5114#section-2.3
+    /// [`RFC 3526`]: https://tools.ietf.org/html/rfc3526
+    ///
     /// Requires OpenSSL 1.1.0 or newer.
     #[corresponds(DH_get_2048_256)]
     #[cfg(ossl110)]

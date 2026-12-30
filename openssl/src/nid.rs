@@ -63,6 +63,16 @@ impl Nid {
     }
 
     /// Creates a new `Nid` for the `oid` with short name `sn` and long name `ln`.
+    ///
+    /// # Warning
+    ///
+    /// This adds the object to a table that is shared by the whole process, and it can't be removed
+    /// again. OpenSSL returns an error if the OID or one of the names is already in the table, so
+    /// this function can fail when it is called twice with the same arguments, or when other code in
+    /// the process has added the same object. It should only be called by an application, not by a
+    /// library. Use [`Asn1Object::from_str`] if only the OID is needed.
+    ///
+    /// [`Asn1Object::from_str`]: crate::asn1::Asn1Object::from_str
     #[corresponds(OBJ_create)]
     pub fn create(oid: &str, sn: &str, ln: &str) -> Result<Nid, ErrorStack> {
         unsafe {
