@@ -967,7 +967,13 @@ impl BigNum {
     /// the order of magnitude of `2 ^ 768`.  This number is used during calculated key
     /// exchanges such as Diffie-Hellman.  This number is labeled Oakley group id 1.
     ///
+    /// # Warning
+    ///
+    /// Do not use this prime.  It can be broken within hours with cheap hardware and provides no
+    /// security.  [`RFC 8247`] says that it MUST NOT be used.
+    ///
     /// [`RFC 2409`]: https://tools.ietf.org/html/rfc2409#page-21
+    /// [`RFC 8247`]: https://tools.ietf.org/html/rfc8247#section-2.4
     #[corresponds(BN_get_rfc2409_prime_768)]
     #[cfg(not(any(boringssl, awslc)))]
     pub fn get_rfc2409_prime_768() -> Result<BigNum, ErrorStack> {
@@ -979,9 +985,16 @@ impl BigNum {
 
     /// Returns a constant used in IKE as defined in [`RFC 2409`].  This prime number is in
     /// the order of magnitude of `2 ^ 1024`.  This number is used during calculated key
-    /// exchanges such as Diffie-Hellman.  This number is labeled Oakly group 2.
+    /// exchanges such as Diffie-Hellman.  This number is labeled Oakley group 2.
+    ///
+    /// # Warning
+    ///
+    /// Do not use this prime for anything but legacy systems.  It is known to be weak against
+    /// attackers with enough computing resources, see [`RFC 8247`].  Use
+    /// [`BigNum::get_rfc3526_prime_2048`] or a larger prime instead.
     ///
     /// [`RFC 2409`]: https://tools.ietf.org/html/rfc2409#page-21
+    /// [`RFC 8247`]: https://tools.ietf.org/html/rfc8247#section-2.4
     #[corresponds(BN_get_rfc2409_prime_1024)]
     #[cfg(not(any(boringssl, awslc)))]
     pub fn get_rfc2409_prime_1024() -> Result<BigNum, ErrorStack> {
@@ -995,7 +1008,13 @@ impl BigNum {
     /// of magnitude of `2 ^ 1536`.  This number is used during calculated key
     /// exchanges such as Diffie-Hellman.  This number is labeled MODP group 5.
     ///
+    /// # Warning
+    ///
+    /// Do not use this prime for anything but legacy systems.  [`RFC 8247`] considers its security
+    /// margin too narrow.  Use [`BigNum::get_rfc3526_prime_2048`] or a larger prime instead.
+    ///
     /// [`RFC 3526`]: https://tools.ietf.org/html/rfc3526#page-3
+    /// [`RFC 8247`]: https://tools.ietf.org/html/rfc8247#section-2.4
     #[corresponds(BN_get_rfc3526_prime_1536)]
     #[cfg(not(boringssl))]
     pub fn get_rfc3526_prime_1536() -> Result<BigNum, ErrorStack> {
