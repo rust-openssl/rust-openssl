@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+* Added `EVP_MD_do_all_provided` and `EVP_MD_get0_name` on OpenSSL 3.0 and later.
+
 ## [v0.9.119] - 2026-12-18
 
 ### Added
